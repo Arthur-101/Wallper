@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wallper-shared",
+    "crates/wallper-core",
+    "crates/wallper-ui",
+    "crates/wallper-web-host",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

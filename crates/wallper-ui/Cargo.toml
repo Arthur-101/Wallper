@@ -1,0 +1,20 @@
+[package]
+name = "wallper-ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wallper-shared = { path = "../wallper-shared" }
+iced = { version = "0.14", default-features = false, features = ["wgpu", "image-without-codecs", "tokio", "crisp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

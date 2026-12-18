@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "id": "lakeside-cabin",
+  "name": "Cozy Lakeside Cabin 3D",
+  "author": "Wallper",
+  "version": "0.2.0",
+  "description": "True real-time Native 3D Rust + wgpu lakeside retreat with depth parallax, planar lake reflections, cast shadows, instanced pines, and 3D skipping stones. Click water to skip stones, click the sun/moon to cycle sky shapes, double-click the campfire to toggle fire, or click the cabin, lanterns, rowboat, and sleeping dog.",
+  "type": "native-scene",
+  "entry": "scene.wgsl",
+  "preview": "preview.jpg",
+  "capabilities": {
+    "mouse_move": true,
+    "mouse_click": true,
+    "window_rects": false,
+    "edge_overlay": false,
+    "audio_fft": false,
+    "time_of_day": false
+  },
+  "controls": [
+    {
+      "id": "atmosphere",
+      "label": "Atmosphere & Sky",
+      "kind": "select",
+      "default": "sunset_twilight",
+      "options": [
+        { "value": "sunset_twilight", "label": "Sunset Dusk" },
+        { "value": "midnight_starlight", "label": "Midnight Moon" },
+        { "value": "amber_glow", "label": "Golden Firelight" },
+        { "value": "morning_mist", "label": "Morning Mist" }
+      ]
+    },
+    {
+      "id": "water_ripples",
+      "label": "Lake Shimmer & Ripples",
+      "kind": "slider",
+      "default": 0.78,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "skip_stones",
+      "label": "Click Water to Skip Stones",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "id": "campfire_intensity",
+      "label": "Campfire Flames & Embers",
+      "kind": "slider",
+      "default": 0.85,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "chimney_smoke",
+      "label": "Chimney Smoke",
+      "kind": "slider",
+      "default": 0.85,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "fireflies",
+      "label": "Evening Fireflies",
+      "kind": "slider",
+      "default": 0.70,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "cabin_lights",
+      "label": "Cabin Windows & Porch Light",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "id": "dock_lantern",
+      "label": "Hanging Dock Lantern",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "id": "cursor_wake",
+      "label": "Cursor Wake on Water",
+      "kind": "slider",
+      "default": 0.75,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "parallax_strength",
+      "label": "3D Camera Depth Parallax",
+      "kind": "slider",
+      "default": 0.72,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "static_camera",
+      "label": "Stop Camera Movement",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "id": "double_click_fire",
+      "label": "Enable Double-Click for Fire",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "id": "sky_body_shape",
+      "label": "Sun / Moon Shape",
+      "kind": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "Auto (Match Sky)" },
+        { "value": "crescent_moon", "label": "Crescent Moon" },
+        { "value": "half_moon", "label": "Half Moon" },
+        { "value": "gibbous_moon", "label": "Gibbous Moon" },
+        { "value": "full_moon", "label": "Full Moon" },
+        { "value": "setting_sun", "label": "Golden Sun" },
+        { "value": "morning_sun", "label": "Morning Sun" }
+      ]
+    }
+  ]
+}

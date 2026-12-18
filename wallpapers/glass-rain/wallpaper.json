@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "glass-rain",
+  "name": "Window-Aware Rain & Condensation",
+  "author": "Wallper",
+  "version": "0.3.0",
+  "description": "Frosted rainy glass overlooking an atmospheric coastal skyline & harbor bay. Sweep your cursor to wipe condensation away and customize window-top water pooling.",
+  "type": "native-shader",
+  "entry": "shader.wgsl",
+  "preview": "preview.jpg",
+  "capabilities": {
+    "mouse_move": true,
+    "mouse_click": true,
+    "window_rects": true,
+    "edge_overlay": true,
+    "audio_fft": false,
+    "time_of_day": false
+  },
+  "controls": [
+    {
+      "id": "precipitation",
+      "label": "Precipitation",
+      "kind": "slider",
+      "default": 0.72,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "window_droplet_interact",
+      "label": "Droplets Interact with Open Windows",
+      "kind": "toggle",
+      "default": true
+    },
+    {
+      "id": "window_top_pooling",
+      "label": "Pool Water on Top of Open Windows",
+      "kind": "toggle",
+      "default": false
+    },
+    {
+      "id": "window_pool_amount",
+      "label": "Window Top Water Amount",
+      "kind": "slider",
+      "default": 0.70,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "cursor_wipe",
+      "label": "Cursor Trail: Wipe Fog",
+      "kind": "slider",
+      "default": 0.75,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "recondense_speed",
+      "label": "Fog Recovery Speed",
+      "kind": "slider",
+      "default": 0.22,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "frost_intensity",
+      "label": "Glass Frost Density",
+      "kind": "slider",
+      "default": 0.72,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "id": "cloud-smoke",
+  "name": "Zenith Cloud Smoke",
+  "author": "Wallper",
+  "version": "0.1.0",
+  "description": "Ultra-light native sky canopy viewed straight from below. Drifting clouds act like fluid smoke that collides with your cursor, splits apart into swirling eddies, reveals sunlight or stars in the rifts, and organically merges back together (hold Left-Click while dragging to herd & merge clouds).",
+  "type": "native-shader",
+  "entry": "shader.wgsl",
+  "preview": "preview.jpg",
+  "capabilities": {
+    "mouse_move": true,
+    "mouse_click": true,
+    "window_rects": false,
+    "edge_overlay": false,
+    "audio_fft": false,
+    "time_of_day": true
+  },
+  "controls": [
+    {
+      "id": "atmosphere",
+      "label": "Sky Atmosphere",
+      "kind": "select",
+      "default": "crisp_day",
+      "options": [
+        { "value": "crisp_day", "label": "Sapphire Day Sky" },
+        { "value": "sunset_glow", "label": "Golden Hour Sky" },
+        { "value": "twilight_stars", "label": "Twilight & Stars" },
+        { "value": "moonlit_night", "label": "Midnight Smoke" },
+        { "value": "pastel_aurora", "label": "Rose & Lavender Sky" },
+        { "value": "auto", "label": "Auto (Day / Night)" }
+      ]
+    },
+    {
+      "id": "cloud_density",
+      "label": "Cloud Coverage",
+      "kind": "slider",
+      "default": 0.74,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "wind_speed",
+      "label": "Sky Drift Wind",
+      "kind": "slider",
+      "default": 0.36,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "collision_size",
+      "label": "Mouse Collision Size",
+      "kind": "slider",
+      "default": 0.56,
+      "min": 0.15,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "split_force",
+      "label": "Split & Push Force",
+      "kind": "slider",
+      "default": 0.78,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "merge_cohesion",
+      "label": "Cloud Merge & Swirl",
+      "kind": "slider",
+      "default": 0.64,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "recovery_rate",
+      "label": "Cloud Regrowth Speed",
+      "kind": "slider",
+      "default": 0.24,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    },
+    {
+      "id": "sunbeams",
+      "label": "Zenith Glow & Rays",
+      "kind": "slider",
+      "default": 0.68,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+    }
+  ]
+}
