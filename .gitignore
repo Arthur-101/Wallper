@@ -1,5 +1,6 @@
 /target
 /dist
+/ALL_MDs
 /image.png
 **/*.rs.bk
 *.tmp

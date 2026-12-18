@@ -35,8 +35,6 @@ Requires MSVC Build Tools and the Windows SDK.
 cargo build --release --workspace
 ```
 
-Architecture and design docs live under `ALL_MDs/`.
-
 ## License
 
 MIT — see [LICENSE](LICENSE).
