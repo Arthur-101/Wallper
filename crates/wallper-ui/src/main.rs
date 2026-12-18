@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod client;
 mod scaffold;
 mod style;
@@ -58,6 +59,7 @@ enum Message {
     SetTargetFpsPreset(f32),
     PauseModeChanged(PauseMode),
     StaticCameraChanged(bool),
+    AutoStartToggled(bool),
     ResetDefaults,
     ApplyPreset(Vec<(String, ParamValue)>),
     ToggleCreator,
@@ -80,6 +82,7 @@ struct WallperUi {
     target_fps: f32,
     pause_mode: PauseMode,
     static_camera: bool,
+    autostart_enabled: bool,
     pending_fps_sync: bool,
     last_settings_edit: Instant,
     status_banner: String,
@@ -152,6 +155,13 @@ fn focus_existing_ui_if_running() -> bool {
     false
 }
 
+fn load_window_icon() -> Option<iced::window::Icon> {
+    let bytes = include_bytes!("../../../assets/wallper_64.png");
+    let decoded = ::image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = decoded.dimensions();
+    iced::window::icon::from_rgba(decoded.into_raw(), w, h).ok()
+}
+
 fn main() -> iced::Result {
     if focus_existing_ui_if_running() {
         return Ok(());
@@ -160,8 +170,12 @@ fn main() -> iced::Result {
     iced::application(boot, update, view)
         .title(|_: &WallperUi| WINDOW_TITLE.to_string())
         .theme(|_: &WallperUi| style::app_theme())
-        .window_size((940.0, 640.0))
-        .centered()
+        .window(iced::window::Settings {
+            size: iced::Size::new(940.0, 640.0),
+            position: iced::window::Position::Centered,
+            icon: load_window_icon(),
+            ..Default::default()
+        })
         .exit_on_close_request(true)
         .subscription(subscription)
         .run()
@@ -202,6 +216,7 @@ fn boot() -> (WallperUi, Task<Message>) {
         target_fps: 6.0,
         pause_mode: PauseMode::Maximized,
         static_camera: false,
+        autostart_enabled: autostart::is_autostart_enabled(),
         pending_fps_sync: false,
         last_settings_edit: Instant::now() - Duration::from_secs(10),
         status_banner: "Connecting to wallper-core...".to_string(),
@@ -493,6 +508,25 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
                 }),
                 Message::SettingsUpdated,
             )
+        }
+        Message::AutoStartToggled(enabled) => {
+            match autostart::set_autostart_enabled(enabled) {
+                Ok(()) => {
+                    state.autostart_enabled = enabled;
+                    state.status_banner = if enabled {
+                        "Wallper will start automatically on Windows login".to_string()
+                    } else {
+                        "Auto-start on Windows login disabled".to_string()
+                    };
+                    state.status_is_error = false;
+                }
+                Err(err) => {
+                    state.autostart_enabled = autostart::is_autostart_enabled();
+                    state.status_banner = err;
+                    state.status_is_error = true;
+                }
+            }
+            Task::none()
         }
         Message::ResetDefaults => {
             if let Some(entry) = selected_entry(state) {
@@ -1652,6 +1686,21 @@ fn view_settings_tab(state: &WallperUi) -> Element<'_, Message> {
             text("Closing this window terminates wallper-ui.exe completely (0 MB residual UI RAM) while wallper-core keeps running in the system tray.")
                 .size(12)
                 .color(style::TEXT_MUTED),
+            row![
+                column![
+                    text("Start with Windows").size(13).color(style::TEXT_PRIMARY),
+                    text("Launches wallper-core silently in the system tray when you sign in to Windows.")
+                        .size(11)
+                        .color(style::TEXT_MUTED),
+                ]
+                .spacing(2)
+                .width(Fill),
+                toggler(state.autostart_enabled)
+                    .on_toggle(Message::AutoStartToggled)
+                    .style(style::fluent_toggler),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
             row![
                 button(text("Open Wallpapers Folder").size(12))
                     .style(style::secondary_button)

@@ -125,7 +125,7 @@ impl TrayController {
                 return Err("Failed to create Wallper controller window".to_string());
             }
 
-            let hicon = create_droplet_icon(hinstance);
+            let hicon = create_wallper_tray_icon(hinstance);
             let _ = TRAY_ICON_HANDLE.set(hicon as isize);
             add_tray_icon(hwnd, hicon);
 
@@ -183,43 +183,32 @@ unsafe fn add_tray_icon(
     }
 }
 
-/// Builds a crisp 16x16 cyan-blue droplet tray icon without needing an external .ico resource.
-unsafe fn create_droplet_icon(
+/// Builds the crisp 32x32 desktop-wave & interactive-pulse tray icon from `assets/wallper_tray_32.png`.
+unsafe fn create_wallper_tray_icon(
     hinstance: windows_sys::Win32::Foundation::HINSTANCE,
 ) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
-    const W: usize = 16;
-    const H: usize = 16;
+    const W: usize = 32;
+    const H: usize = 32;
+    const PNG_BYTES: &[u8] = include_bytes!("../../../assets/wallper_tray_32.png");
+
     let mut and_mask = [0xFFu8; (W / 8) * H];
     let mut xor_bits = [0u8; W * H * 4]; // BGRA
 
-    for y in 0..H {
-        for x in 0..W {
-            let fx = (x as f32 + 0.5) / W as f32 - 0.5;
-            let fy = (y as f32 + 0.5) / H as f32 - 0.56;
-            // Teardrop SDF approximation
-            let width_scale = if fy < 0.0 {
-                (1.0 + fy * 1.9).max(0.18)
-            } else {
-                1.0
-            };
-            let d = ((fx / (0.34 * width_scale)).powi(2) + (fy / 0.42).powi(2)).sqrt();
-            let idx = (y * W + x) * 4;
-            if d <= 1.0 && y >= 1 {
-                let bit_byte = y * 2 + (x / 8);
-                let bit_mask = 1u8 << (7 - (x % 8));
-                and_mask[bit_byte] &= !bit_mask;
-
-                let highlight = ((fx + 0.12).powi(2) + (fy + 0.08).powi(2)).sqrt();
-                if highlight < 0.16 {
-                    xor_bits[idx] = 255;
-                    xor_bits[idx + 1] = 245;
-                    xor_bits[idx + 2] = 220;
-                } else {
-                    xor_bits[idx] = 245; // B
-                    xor_bits[idx + 1] = 165; // G
-                    xor_bits[idx + 2] = 55; // R
+    if let Ok(decoded) = image::load_from_memory(PNG_BYTES) {
+        let rgba = decoded.to_rgba8();
+        for y in 0..H {
+            for x in 0..W {
+                let p = rgba.get_pixel(x as u32, y as u32).0;
+                let idx = (y * W + x) * 4;
+                xor_bits[idx] = p[2]; // B
+                xor_bits[idx + 1] = p[1]; // G
+                xor_bits[idx + 2] = p[0]; // R
+                xor_bits[idx + 3] = p[3]; // A
+                if p[3] >= 24 {
+                    let bit_byte = y * (W / 8) + (x / 8);
+                    let bit_mask = 1u8 << (7 - (x % 8));
+                    and_mask[bit_byte] &= !bit_mask;
                 }
-                xor_bits[idx + 3] = 255;
             }
         }
     }
