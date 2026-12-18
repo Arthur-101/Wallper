@@ -1,4 +1,4 @@
-param([switch]$Build, [string]$Version = "1.0.0")
+param([switch]$Build, [switch]$SkipInstaller, [string]$Version = "1.0.0")
 
 $ErrorActionPreference = "Stop"
 
@@ -61,3 +61,33 @@ $count = (Get-ChildItem -Path $stage -Recurse -File).Count
 $sizeMB = [Math]::Round((Get-Item $zip).Length / 1MB, 2)
 Write-Host "Staged $count files in $stage"
 Write-Host "Created $zip ($sizeMB MB)"
+
+if (-not $SkipInstaller) {
+    $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+    if (-not $makensis) {
+        foreach ($candidate in @(
+            (Join-Path $env:LOCALAPPDATA "tauri\NSIS\makensis.exe"),
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+        )) {
+            if (Test-Path $candidate) {
+                $makensis = $candidate
+                break
+            }
+        }
+    }
+    if (-not $makensis) {
+        Write-Warning "makensis.exe not found; skipping installer build. Install NSIS or use -SkipInstaller."
+    } else {
+        $installerExe = Join-Path $dist "Wallper-Setup-$Version.exe"
+        $iconPath = Join-Path $root "assets\wallper.ico"
+        $licensePath = Join-Path $root "LICENSE"
+        $nsi = Join-Path $PSScriptRoot "wallper-installer.nsi"
+        & $makensis /V2 "/DAPP_VERSION=$Version" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$installerExe" "/DICON_PATH=$iconPath" "/DLICENSE_PATH=$licensePath" $nsi
+        if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE"
+        }
+        $installerMB = [Math]::Round((Get-Item $installerExe).Length / 1MB, 2)
+        Write-Host "Created $installerExe ($installerMB MB)"
+    }
+}
