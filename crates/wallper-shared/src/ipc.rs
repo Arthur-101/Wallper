@@ -34,7 +34,7 @@ pub struct MemoryInfo {
 }
 
 fn default_target_fps() -> f32 {
-    6.0
+    15.0
 }
 
 fn default_true() -> bool {

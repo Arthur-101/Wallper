@@ -4,15 +4,17 @@ mod autostart;
 mod client;
 mod scaffold;
 mod style;
+mod updater;
 
 use client::{
     DaemonSnapshot, apply_wallpaper, ensure_core_running, fetch_snapshot, offline_snapshot,
     reload_catalog, set_paused, stop_wallpaper, update_params, update_settings,
 };
+use iced::font::Weight;
 use iced::widget::{
     Space, button, column, container, image, row, scrollable, slider, text, text_input, toggler,
 };
-use iced::{Alignment, ContentFit, Element, Fill, Subscription, Task, time};
+use iced::{Alignment, ContentFit, Element, Fill, Font, Subscription, Task, time};
 use scaffold::create_starter_wallpaper;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,13 +26,42 @@ use wallper_shared::manifest::{ControlKind, ParamValue, WallpaperType, default_p
 use wallper_shared::paths::local_data_dir;
 
 const WINDOW_TITLE: &str = "Wallper — Interactive Wallpaper Studio";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const SCROLL_PAD: iced::Padding = iced::Padding {
+    top: 0.0,
+    right: 14.0,
+    bottom: 8.0,
+    left: 0.0,
+};
+
+const GEIST_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Geist-Regular.ttf");
+const GEIST_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Geist-Medium.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf");
+const GEIST_MONO: &[u8] = include_bytes!("../../../assets/fonts/GeistMono-Regular.ttf");
+
+const FONT_REGULAR: Font = Font::with_name("Geist");
+const FONT_MEDIUM: Font = Font {
+    weight: Weight::Medium,
+    ..Font::with_name("Geist")
+};
+const FONT_SEMIBOLD: Font = Font {
+    weight: Weight::Semibold,
+    ..Font::with_name("Geist")
+};
+const FONT_MONO: Font = Font::with_name("Geist Mono");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Wallpapers,
-    Presets,
-    Effects,
+    Customize,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibraryFilter {
+    All,
+    Native,
+    Web,
 }
 
 #[derive(Debug, Clone)]
@@ -39,8 +70,10 @@ enum Message {
     BootCompleted(DaemonSnapshot),
     SnapshotLoaded(DaemonSnapshot),
     SelectTab(NavTab),
+    SearchChanged(String),
+    FilterChanged(LibraryFilter),
     SelectWallpaper(String),
-    OpenEffects(String),
+    OpenCustomize(String),
     ApplyClicked(String),
     StopClicked,
     TogglePauseClicked,
@@ -60,6 +93,12 @@ enum Message {
     PauseModeChanged(PauseMode),
     StaticCameraChanged(bool),
     AutoStartToggled(bool),
+    CheckForUpdates(bool),
+    UpdateCheckFinished(bool, Result<Option<updater::UpdateInfo>, String>),
+    InstallUpdateClicked,
+    UpdateDownloadFinished(Result<PathBuf, String>),
+    DismissUpdateBanner,
+    OpenReleasePage(String),
     ResetDefaults,
     ApplyPreset(Vec<(String, ParamValue)>),
     ToggleCreator,
@@ -71,8 +110,11 @@ enum Message {
 
 struct WallperUi {
     tab: NavTab,
+    logo_handle: Option<image::Handle>,
     snapshot: Option<DaemonSnapshot>,
     selected_id: Option<String>,
+    search_query: String,
+    library_filter: LibraryFilter,
     editing_params: BTreeMap<String, ParamValue>,
     edit_generation: u64,
     last_user_edit: Instant,
@@ -90,6 +132,10 @@ struct WallperUi {
     show_creator: bool,
     creator_name: String,
     creator_type: WallpaperType,
+    update_phase: updater::UpdatePhase,
+    update_info: Option<updater::UpdateInfo>,
+    update_error: Option<String>,
+    update_dismissed: bool,
 }
 
 #[cfg(windows)]
@@ -155,11 +201,21 @@ fn focus_existing_ui_if_running() -> bool {
     false
 }
 
-fn load_window_icon() -> Option<iced::window::Icon> {
+fn load_logo_rgba() -> Option<(Vec<u8>, u32, u32)> {
     let bytes = include_bytes!("../../../assets/wallper_64.png");
     let decoded = ::image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = decoded.dimensions();
-    iced::window::icon::from_rgba(decoded.into_raw(), w, h).ok()
+    Some((decoded.into_raw(), w, h))
+}
+
+fn load_window_icon() -> Option<iced::window::Icon> {
+    let (raw, w, h) = load_logo_rgba()?;
+    iced::window::icon::from_rgba(raw, w, h).ok()
+}
+
+fn load_logo_handle() -> Option<image::Handle> {
+    let (raw, w, h) = load_logo_rgba()?;
+    Some(image::Handle::from_rgba(w, h, raw))
 }
 
 fn main() -> iced::Result {
@@ -170,8 +226,14 @@ fn main() -> iced::Result {
     iced::application(boot, update, view)
         .title(|_: &WallperUi| WINDOW_TITLE.to_string())
         .theme(|_: &WallperUi| style::app_theme())
+        .default_font(FONT_REGULAR)
+        .font(GEIST_REGULAR)
+        .font(GEIST_MEDIUM)
+        .font(GEIST_SEMIBOLD)
+        .font(GEIST_MONO)
         .window(iced::window::Settings {
-            size: iced::Size::new(940.0, 640.0),
+            size: iced::Size::new(1060.0, 720.0),
+            min_size: Some(iced::Size::new(860.0, 580.0)),
             position: iced::window::Position::Centered,
             icon: load_window_icon(),
             ..Default::default()
@@ -184,7 +246,7 @@ fn main() -> iced::Result {
 fn boot() -> (WallperUi, Task<Message>) {
     let preselect = parse_select_arg();
     let initial_tab = if preselect.is_some() {
-        NavTab::Effects
+        NavTab::Customize
     } else {
         NavTab::Wallpapers
     };
@@ -205,15 +267,18 @@ fn boot() -> (WallperUi, Task<Message>) {
 
     let state = WallperUi {
         tab: initial_tab,
+        logo_handle: load_logo_handle(),
         snapshot: Some(initial_snap),
         selected_id,
+        search_query: String::new(),
+        library_filter: LibraryFilter::All,
         editing_params,
         edit_generation: 0,
         last_user_edit: Instant::now() - Duration::from_secs(10),
         pending_param_sync: false,
         last_param_push: Instant::now() - Duration::from_secs(1),
         sync_in_flight: false,
-        target_fps: 6.0,
+        target_fps: 15.0,
         pause_mode: PauseMode::Maximized,
         static_camera: false,
         autostart_enabled: autostart::is_autostart_enabled(),
@@ -224,9 +289,13 @@ fn boot() -> (WallperUi, Task<Message>) {
         show_creator: false,
         creator_name: String::new(),
         creator_type: WallpaperType::NativeShader,
+        update_phase: updater::UpdatePhase::Idle,
+        update_info: None,
+        update_error: None,
+        update_dismissed: false,
     };
 
-    let task = Task::perform(
+    let boot_task = Task::perform(
         run_blocking(|| {
             let _ = ensure_core_running();
             fetch_snapshot()
@@ -234,7 +303,20 @@ fn boot() -> (WallperUi, Task<Message>) {
         Message::BootCompleted,
     );
 
-    (state, task)
+    // Silent background check against GitHub Releases (never blocks launch).
+    let update_task = if cfg!(debug_assertions) {
+        Task::none()
+    } else {
+        Task::perform(
+            run_blocking(|| {
+                std::thread::sleep(Duration::from_millis(2500));
+                updater::check_for_update()
+            }),
+            |res| Message::UpdateCheckFinished(false, res),
+        )
+    };
+
+    (state, Task::batch([boot_task, update_task]))
 }
 
 fn subscription(state: &WallperUi) -> Subscription<Message> {
@@ -269,7 +351,8 @@ fn apply_snapshot_to_ui(state: &mut WallperUi, snap: DaemonSnapshot) {
         }
     }
 
-    if !state.pending_fps_sync && state.last_settings_edit.elapsed() >= Duration::from_millis(2200) {
+    if !state.pending_fps_sync && state.last_settings_edit.elapsed() >= Duration::from_millis(2200)
+    {
         if let Some(h) = &snap.health {
             state.target_fps = h.target_fps.clamp(1.0, 60.0);
             state.pause_mode = h.pause_mode;
@@ -281,7 +364,7 @@ fn apply_snapshot_to_ui(state: &mut WallperUi, snap: DaemonSnapshot) {
         state.status_banner = if connected {
             "Connected to wallper-core".to_string()
         } else {
-            "Offline catalog preview (core not running)".to_string()
+            "Offline preview — core daemon not running".to_string()
         };
         state.status_is_error = false;
     }
@@ -306,7 +389,9 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
                 }
                 return Task::none();
             }
-            if state.pending_fps_sync && state.last_settings_edit.elapsed() >= Duration::from_millis(90) {
+            if state.pending_fps_sync
+                && state.last_settings_edit.elapsed() >= Duration::from_millis(90)
+            {
                 return flush_settings(state);
             }
             if !state.sync_in_flight && !state.pending_param_sync {
@@ -317,6 +402,14 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
         Message::SelectTab(tab) => {
             state.tab = tab;
             trim_working_set();
+            Task::none()
+        }
+        Message::SearchChanged(q) => {
+            state.search_query = q;
+            Task::none()
+        }
+        Message::FilterChanged(filter) => {
+            state.library_filter = filter;
             Task::none()
         }
         Message::SelectWallpaper(id) => {
@@ -332,9 +425,9 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
             }
             Task::none()
         }
-        Message::OpenEffects(id) => {
+        Message::OpenCustomize(id) => {
             state.selected_id = Some(id.clone());
-            state.tab = NavTab::Effects;
+            state.tab = NavTab::Customize;
             state.pending_param_sync = false;
             state.edit_generation = state.edit_generation.wrapping_add(1);
             if let Some(entry) = state
@@ -528,6 +621,102 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::CheckForUpdates(manual) => {
+            state.update_phase = updater::UpdatePhase::Checking;
+            state.update_error = None;
+            if manual {
+                state.update_dismissed = false;
+                state.status_banner = "Checking for updates...".to_string();
+                state.status_is_error = false;
+            }
+            Task::perform(
+                run_blocking(updater::check_for_update),
+                move |res| Message::UpdateCheckFinished(manual, res),
+            )
+        }
+        Message::UpdateCheckFinished(manual, res) => {
+            match res {
+                Ok(Some(info)) => {
+                    state.status_banner = format!("Update available: v{}", info.version);
+                    state.status_is_error = false;
+                    state.update_info = Some(info);
+                    state.update_phase = updater::UpdatePhase::Available;
+                    state.update_dismissed = false;
+                }
+                Ok(None) => {
+                    state.update_info = None;
+                    state.update_phase = updater::UpdatePhase::UpToDate;
+                    if manual {
+                        state.status_banner =
+                            format!("Wallper v{} is up to date", updater::current_version());
+                        state.status_is_error = false;
+                    }
+                }
+                Err(err) => {
+                    state.update_error = Some(err.clone());
+                    state.update_phase = if manual {
+                        updater::UpdatePhase::Error
+                    } else {
+                        updater::UpdatePhase::Idle
+                    };
+                    if manual {
+                        state.status_banner = err;
+                        state.status_is_error = true;
+                    }
+                }
+            }
+            Task::none()
+        }
+        Message::InstallUpdateClicked => {
+            let Some(info) = state.update_info.clone() else {
+                return Task::none();
+            };
+            if info.asset_url.is_none() {
+                updater::open_release_page(&info.release_url);
+                return Task::none();
+            }
+            state.update_phase = updater::UpdatePhase::Downloading;
+            state.update_error = None;
+            state.status_banner = format!("Downloading Wallper v{}...", info.version);
+            state.status_is_error = false;
+            Task::perform(
+                run_blocking(move || updater::download_installer(&info)),
+                Message::UpdateDownloadFinished,
+            )
+        }
+        Message::UpdateDownloadFinished(res) => {
+            match res {
+                Ok(installer_path) => {
+                    state.update_phase = updater::UpdatePhase::Installing;
+                    state.status_banner = "Launching installer...".to_string();
+                    state.status_is_error = false;
+                    if let Err(err) = updater::launch_installer(&installer_path) {
+                        state.update_phase = updater::UpdatePhase::Error;
+                        state.update_error = Some(err.clone());
+                        state.status_banner = err;
+                        state.status_is_error = true;
+                        return Task::none();
+                    }
+                    // Exit cleanly so the NSIS installer can overwrite all exes.
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    state.update_phase = updater::UpdatePhase::Error;
+                    state.update_error = Some(err.clone());
+                    state.status_banner = err;
+                    state.status_is_error = true;
+                }
+            }
+            Task::none()
+        }
+        Message::DismissUpdateBanner => {
+            state.update_dismissed = true;
+            Task::none()
+        }
+        Message::OpenReleasePage(url) => {
+            updater::open_release_page(&url);
+            Task::none()
+        }
         Message::ResetDefaults => {
             if let Some(entry) = selected_entry(state) {
                 state.editing_params = default_params(&entry.manifest);
@@ -572,9 +761,8 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
                     state.creator_name.clear();
                     state.show_creator = false;
                     state.selected_id = Some(new_id.clone());
-                    state.tab = NavTab::Effects;
-                    state.status_banner =
-                        format!("Created starter in {}", created_dir.display());
+                    state.tab = NavTab::Customize;
+                    state.status_banner = format!("Created starter in {}", created_dir.display());
                     state.status_is_error = false;
                     return Task::perform(
                         run_blocking(|| {
@@ -640,303 +828,674 @@ fn selected_entry(state: &WallperUi) -> Option<&CatalogEntry> {
         .and_then(|s| selected_entry_from(s, state.selected_id.as_deref()))
 }
 
+fn type_label(kind: WallpaperType) -> &'static str {
+    match kind {
+        WallpaperType::NativeShader => "GPU Shader",
+        WallpaperType::NativeScene => "3D Scene",
+        WallpaperType::Web => "Web Scene",
+    }
+}
+
+fn engine_status(state: &WallperUi) -> (&'static str, iced::Color, iced::Color) {
+    let health = state.snapshot.as_ref().and_then(|s| s.health.as_ref());
+    match health {
+        Some(h) if h.active_id.is_none() => ("Stopped", style::TEXT_MUTED, style::BG_INSET),
+        Some(h) if h.paused && h.pause_reason.as_deref() == Some("window_open") => {
+            ("Paused · Window", style::AMBER, style::AMBER_SOFT)
+        }
+        Some(h) if h.paused && h.pause_reason.as_deref() == Some("fullscreen_or_maximized") => {
+            ("Paused · Fullscreen", style::AMBER, style::AMBER_SOFT)
+        }
+        Some(h) if h.paused => ("Paused", style::AMBER, style::AMBER_SOFT),
+        Some(_) => ("Live", style::LIVE, style::LIVE_SOFT),
+        None => ("Offline", style::TEXT_MUTED, style::BG_INSET),
+    }
+}
+
 fn view(state: &WallperUi) -> Element<'_, Message> {
     let sidebar = view_sidebar(state);
     let body = match state.tab {
         NavTab::Wallpapers => view_wallpapers_tab(state),
-        NavTab::Presets => view_presets_tab(state),
-        NavTab::Effects => view_effects_tab(state),
+        NavTab::Customize => view_customize_tab(state),
         NavTab::Settings => view_settings_tab(state),
     };
 
-    let main_pane = container(
-        column![
-            container(body).width(Fill).height(Fill),
-            view_status_bar(state),
-        ]
-        .spacing(10)
-        .height(Fill),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding(22)
-    .style(style::main_surface);
+    let update_banner = view_update_banner(state);
+    let mut main_col = column![];
+    if let Some(banner) = update_banner {
+        main_col = main_col.push(container(banner).width(Fill).padding([14, 28]));
+        main_col = main_col.push(style::h_divider());
+    }
+    main_col = main_col
+        .push(container(body).width(Fill).height(Fill).padding([24, 28]))
+        .push(style::h_divider())
+        .push(view_status_bar(state));
 
-    row![sidebar, main_pane].height(Fill).width(Fill).into()
+    let main_pane = container(main_col.height(Fill))
+        .width(Fill)
+        .height(Fill)
+        .style(style::main_surface);
+
+    let sidebar_divider = container(Space::new().width(1))
+        .height(Fill)
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(style::BORDER_HAIRLINE)),
+            ..Default::default()
+        });
+
+    row![sidebar, sidebar_divider, main_pane]
+        .height(Fill)
+        .width(Fill)
+        .into()
 }
 
 fn view_sidebar(state: &WallperUi) -> Element<'_, Message> {
     let health = state.snapshot.as_ref().and_then(|s| s.health.as_ref());
-    let (status_label, status_color) = match health {
-        Some(h) if h.active_id.is_none() => ("Stopped", style::TEXT_MUTED),
-        Some(h) if h.paused && h.pause_reason.as_deref() == Some("window_open") => {
-            ("Paused · Win", style::AMBER)
-        }
-        Some(h) if h.paused && h.pause_reason.as_deref() == Some("fullscreen_or_maximized") => {
-            ("Paused · Max", style::AMBER)
-        }
-        Some(h) if h.paused => ("Paused", style::AMBER),
-        Some(_) => ("Active", style::EMERALD),
-        None => ("Offline", style::TEXT_MUTED),
-    };
-    let mem_label = health
-        .map(|h| {
-            if h.paused {
-                format!("{:.1} MB · 0 FPS", h.memory.private_working_set_mb)
-            } else {
-                format!("{:.1} MB · {:.0} FPS", h.memory.private_working_set_mb, h.fps)
-            }
-        })
-        .unwrap_or_else(|| "-- MB".to_string());
+    let (status_label, status_color, status_bg) = engine_status(state);
 
-    let brand = column![
-        row![
-            text("Wallper").size(20).color(style::TEXT_PRIMARY),
-            Space::new().width(Fill),
-            container(
-                row![
-                    container(Space::new().width(7).height(7))
-                        .style(style::pill_badge(status_color, status_color)),
-                    text(status_label).size(11).color(style::TEXT_SECONDARY),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([3, 8])
-            .style(style::pill_badge(style::BG_CARD, style::TEXT_SECONDARY)),
-        ]
-        .align_y(Alignment::Center),
-        text(format!("Live Wallpaper Engine · {mem_label}"))
-            .size(11)
-            .color(style::TEXT_MUTED),
-    ]
-    .spacing(4);
-
-    let nav_item = |label: &'static str, tab: NavTab| -> Element<'_, Message> {
-        let selected = state.tab == tab;
-        button(
-            row![text(label).size(14)]
-                .padding([4, 6])
-                .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .style(style::nav_button(selected))
-        .on_press(Message::SelectTab(tab))
-        .into()
+    let logo: Element<'_, Message> = if let Some(handle) = &state.logo_handle {
+        image(handle.clone())
+            .width(30)
+            .height(30)
+            .border_radius(8)
+            .into()
+    } else {
+        container(text("W").size(14).font(FONT_SEMIBOLD).color(style::ACCENT_INK))
+            .width(30)
+            .height(30)
+            .center_x(30)
+            .center_y(30)
+            .style(style::pill_badge(
+                style::ACCENT,
+                style::ACCENT_INK,
+                style::ACCENT,
+            ))
+            .into()
     };
 
-    let fps_quick = container(
+    let brand = row![
+        logo,
         column![
             row![
-                text("Frame Rate").size(11).color(style::TEXT_MUTED),
+                text("Wallper")
+                    .size(16)
+                    .font(FONT_SEMIBOLD)
+                    .color(style::TEXT_PRIMARY),
                 Space::new().width(Fill),
-                text(format!("{:.0} FPS", state.target_fps))
-                    .size(12)
-                    .color(style::ACCENT_HOVER),
+                text(format!("v{APP_VERSION}"))
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(style::TEXT_MUTED),
             ]
             .align_y(Alignment::Center),
-            row![
-                button(text("−").size(13))
-                    .width(Fill)
-                    .style(style::secondary_button)
-                    .on_press(Message::StepFps(-1.0)),
-                button(text("+").size(13))
-                    .width(Fill)
-                    .style(style::secondary_button)
-                    .on_press(Message::StepFps(1.0)),
-            ]
-            .spacing(6),
-            text("Window Mode").size(11).color(style::TEXT_MUTED),
-            row![
-                button(text("Keep").size(11))
-                    .width(Fill)
-                    .style(style::option_pill(state.pause_mode == PauseMode::AlwaysActive))
-                    .on_press(Message::PauseModeChanged(PauseMode::AlwaysActive)),
-                button(text("Max").size(11))
-                    .width(Fill)
-                    .style(style::option_pill(state.pause_mode == PauseMode::Maximized))
-                    .on_press(Message::PauseModeChanged(PauseMode::Maximized)),
-                button(text("Any").size(11))
-                    .width(Fill)
-                    .style(style::option_pill(state.pause_mode == PauseMode::AnyWindow))
-                    .on_press(Message::PauseModeChanged(PauseMode::AnyWindow)),
-            ]
-            .spacing(4),
+            text("Wallpaper Studio")
+                .size(11)
+                .color(style::TEXT_MUTED),
         ]
-        .spacing(6),
-    )
-    .padding(10)
-    .width(Fill)
-    .style(style::main_surface);
+        .spacing(1)
+        .width(Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
 
-    let controls_box = if let Some(h) = health {
-        let pause_text = if h.paused { "Resume" } else { "Pause" };
-        row![
-            button(text(pause_text).size(12))
-                .width(Fill)
-                .style(style::secondary_button)
-                .on_press(Message::TogglePauseClicked),
-            button(text("Stop").size(12))
-                .style(style::danger_button)
-                .on_press(Message::StopClicked),
+    let nav_item = |label: &'static str, tab: NavTab, hint: Option<&'static str>| -> Element<'_, Message> {
+        let selected = state.tab == tab;
+        let content = row![
+            container(Space::new().width(3).height(14)).style(style::nav_indicator(selected)),
+            text(label)
+                .size(13.5)
+                .font(if selected { FONT_MEDIUM } else { FONT_REGULAR })
+                .color(if selected {
+                    style::TEXT_PRIMARY
+                } else {
+                    style::TEXT_SECONDARY
+                }),
+            Space::new().width(Fill),
+            if let Some(h) = hint {
+                text(h).size(10).font(FONT_MONO).color(style::TEXT_MUTED)
+            } else {
+                text("")
+            },
         ]
-        .spacing(8)
-    } else {
-        row![]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        button(content)
+            .padding([8, 10])
+            .width(Fill)
+            .style(style::nav_button(selected))
+            .on_press(Message::SelectTab(tab))
+            .into()
+    };
+
+    let total_count = state
+        .snapshot
+        .as_ref()
+        .map(|s| s.catalog.items.len())
+        .unwrap_or(0);
+
+    let mem_line = health
+        .map(|h| {
+            let fps_val = if h.paused { 0.0 } else { h.fps };
+            format!("{:.0} MB  ·  {:.0} FPS", h.memory.private_working_set_mb, fps_val)
+        })
+        .unwrap_or_else(|| "Engine offline".to_string());
+
+    let engine_dock = container(
+        column![
+            row![
+                container(
+                    row![
+                        container(Space::new().width(6).height(6))
+                            .style(style::dot_badge(status_color)),
+                        text(status_label)
+                            .size(11)
+                            .font(FONT_MEDIUM)
+                            .color(status_color),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([3, 9])
+                .style(style::pill_badge(
+                    status_bg,
+                    status_color,
+                    iced::Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+                )),
+                Space::new().width(Fill),
+            ]
+            .align_y(Alignment::Center),
+            text(mem_line)
+                .size(11)
+                .font(FONT_MONO)
+                .color(style::TEXT_MUTED),
+            if let Some(h) = health {
+                let pause_label = if h.paused { "Resume" } else { "Pause" };
+                row![
+                    button(
+                        container(text(pause_label).size(11.5).font(FONT_MEDIUM))
+                            .width(Fill)
+                            .center_x(Fill),
+                    )
+                    .padding([6, 10])
+                    .width(Fill)
+                    .style(style::secondary_button)
+                    .on_press(Message::TogglePauseClicked),
+                    button(text("Stop").size(11.5).font(FONT_MEDIUM))
+                        .padding([6, 12])
+                        .style(style::danger_button)
+                        .on_press(Message::StopClicked),
+                ]
+                .spacing(6)
+            } else {
+                row![]
+            },
+        ]
+        .spacing(10),
+    )
+    .padding(12)
+    .width(Fill)
+    .style(style::inset_surface);
+
+    let library_nav = {
+        let selected = state.tab == NavTab::Wallpapers;
+        button(
+            row![
+                container(Space::new().width(3).height(14)).style(style::nav_indicator(selected)),
+                text("Library")
+                    .size(13.5)
+                    .font(if selected { FONT_MEDIUM } else { FONT_REGULAR })
+                    .color(if selected {
+                        style::TEXT_PRIMARY
+                    } else {
+                        style::TEXT_SECONDARY
+                    }),
+                Space::new().width(Fill),
+                text(format!("{total_count}"))
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(if selected {
+                        style::TEXT_SECONDARY
+                    } else {
+                        style::TEXT_MUTED
+                    }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 10])
+        .width(Fill)
+        .style(style::nav_button(selected))
+        .on_press(Message::SelectTab(NavTab::Wallpapers))
     };
 
     container(
         column![
             brand,
-            Space::new().height(10),
-            nav_item("Wallpapers", NavTab::Wallpapers),
-            nav_item("Presets", NavTab::Presets),
-            nav_item("Effects", NavTab::Effects),
+            Space::new().height(22),
+            text("WORKSPACE")
+                .size(10)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+            Space::new().height(4),
+            library_nav,
+            nav_item("Customize", NavTab::Customize, None),
             Space::new().height(Fill),
-            fps_quick,
-            controls_box,
-            nav_item("Settings", NavTab::Settings),
+            engine_dock,
+            Space::new().height(6),
+            style::h_divider(),
+            Space::new().height(4),
+            nav_item("Settings", NavTab::Settings, None),
         ]
-        .spacing(6)
+        .spacing(4)
         .height(Fill),
     )
-    .width(215)
+    .width(226)
     .height(Fill)
-    .padding(16)
+    .padding([20, 14])
     .style(style::sidebar_surface)
     .into()
 }
 
 fn view_wallpapers_tab(state: &WallperUi) -> Element<'_, Message> {
-    let header = row![
-        column![
-            text("Wallpapers").size(24).color(style::TEXT_PRIMARY),
-            text("Interactive native GPU shaders and full-screen web scenes")
-                .size(12)
-                .color(style::TEXT_SECONDARY),
-        ]
-        .spacing(3),
-        Space::new().width(Fill),
-        button(text(if state.show_creator { "Cancel" } else { "+ New Starter" }).size(12))
-            .style(style::secondary_button)
-            .on_press(Message::ToggleCreator),
-        button(text("Reload").size(12))
-            .style(style::secondary_button)
-            .on_press(Message::ReloadClicked),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    let mut content = column![header].spacing(14);
-
-    if state.show_creator {
-        let is_native = state.creator_type != WallpaperType::Web;
-        let creator_card = container(
-            column![
-                text("Create Custom Wallpaper Starter")
-                    .size(14)
-                    .color(style::TEXT_PRIMARY),
-                row![
-                    text_input("e.g. Neon Rain or Cozy Desk", &state.creator_name)
-                        .on_input(Message::CreatorNameChanged)
-                        .on_submit(Message::CreateWallpaperSubmit)
-                        .padding(8)
-                        .style(style::dark_input)
-                        .width(Fill),
-                    button(text("Native Shader").size(12))
-                        .style(style::option_pill(is_native))
-                        .on_press(Message::CreatorTypeChanged(WallpaperType::NativeShader)),
-                    button(text("Web Scene").size(12))
-                        .style(style::option_pill(!is_native))
-                        .on_press(Message::CreatorTypeChanged(WallpaperType::Web)),
-                    button(text("Create").size(12))
-                        .style(style::primary_button)
-                        .on_press(Message::CreateWallpaperSubmit),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10),
-        )
-        .padding(14)
-        .width(Fill)
-        .style(style::card_surface);
-        content = content.push(creator_card);
-    }
-
-    let items: Vec<&CatalogEntry> = state
+    let all_items: Vec<&CatalogEntry> = state
         .snapshot
         .as_ref()
         .map(|s| s.catalog.items.iter().collect())
         .unwrap_or_default();
+    let live_count = all_items.iter().filter(|i| i.is_current).count();
 
-    if items.is_empty() {
-        content = content.push(
-            container(
-                text("No wallpapers discovered yet. Click '+ New Starter' to create one.")
-                    .size(13)
-                    .color(style::TEXT_SECONDARY),
-            )
-            .padding(24)
-            .width(Fill)
-            .style(style::card_surface),
-        );
-    } else {
-        let mut grid = column![].spacing(12);
-        for chunk in items.chunks(2) {
-            let mut row_items = row![].spacing(12);
-            for entry in chunk {
-                row_items = row_items.push(view_wallpaper_card(
-                    entry,
-                    state.selected_id.as_deref() == Some(entry.manifest.id.as_str()),
-                ));
-            }
-            if chunk.len() == 1 {
-                row_items = row_items.push(Space::new().width(Fill));
-            }
-            grid = grid.push(row_items);
-        }
-        content = content.push(scrollable(grid).height(Fill));
+    let header = row![
+        column![
+            text("Library")
+                .size(26)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_PRIMARY),
+            text(if live_count > 0 {
+                format!("{} wallpapers  ·  1 active on desktop", all_items.len())
+            } else {
+                format!("{} wallpapers  ·  select one to go live", all_items.len())
+            })
+            .size(12.5)
+            .color(style::TEXT_MUTED),
+        ]
+        .spacing(3),
+        Space::new().width(Fill),
+        button(text("Reload").size(12).font(FONT_MEDIUM))
+            .padding([8, 13])
+            .style(style::ghost_button)
+            .on_press(Message::ReloadClicked),
+        button(
+            text(if state.show_creator {
+                "Close"
+            } else {
+                "+ New Wallpaper"
+            })
+            .size(12)
+            .font(FONT_MEDIUM),
+        )
+        .padding([8, 14])
+        .style(if state.show_creator {
+            style::secondary_button
+        } else {
+            style::primary_button
+        })
+        .on_press(Message::ToggleCreator),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let filter_bar = row![
+        text_input("Search scenes...", &state.search_query)
+            .on_input(Message::SearchChanged)
+            .padding([7, 12])
+            .size(12.5)
+            .width(240)
+            .style(style::studio_input),
+        Space::new().width(Fill),
+        container(
+            row![
+                filter_segment("All", LibraryFilter::All, state.library_filter),
+                filter_segment("Shaders", LibraryFilter::Native, state.library_filter),
+                filter_segment("Web", LibraryFilter::Web, state.library_filter),
+            ]
+            .spacing(2)
+            .padding(3),
+        )
+        .style(style::segmented_track),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let mut content = column![header, filter_bar].spacing(16);
+
+    if state.show_creator {
+        let is_native = state.creator_type != WallpaperType::Web;
+        let creator_sheet = container(
+            column![
+                row![
+                    column![
+                        text("New Wallpaper Starter")
+                            .size(14)
+                            .font(FONT_SEMIBOLD)
+                            .color(style::TEXT_PRIMARY),
+                        text("Scaffolds a ready-to-edit scene folder with manifest and controls.")
+                            .size(11.5)
+                            .color(style::TEXT_MUTED),
+                    ]
+                    .spacing(2),
+                    Space::new().width(Fill),
+                ],
+                row![
+                    text_input("Name, e.g. Rainy Loft or Polar Drift", &state.creator_name)
+                        .on_input(Message::CreatorNameChanged)
+                        .on_submit(Message::CreateWallpaperSubmit)
+                        .padding([8, 12])
+                        .size(12.5)
+                        .style(style::studio_input)
+                        .width(Fill),
+                    container(
+                        row![
+                            button(text("GPU Shader").size(11.5).font(FONT_MEDIUM))
+                                .padding([6, 11])
+                                .style(style::segmented_item(is_native))
+                                .on_press(Message::CreatorTypeChanged(WallpaperType::NativeShader)),
+                            button(text("Web Scene").size(11.5).font(FONT_MEDIUM))
+                                .padding([6, 11])
+                                .style(style::segmented_item(!is_native))
+                                .on_press(Message::CreatorTypeChanged(WallpaperType::Web)),
+                        ]
+                        .spacing(2)
+                        .padding(3),
+                    )
+                    .style(style::segmented_track),
+                    button(text("Create").size(12).font(FONT_MEDIUM))
+                        .padding([8, 16])
+                        .style(style::primary_button)
+                        .on_press(Message::CreateWallpaperSubmit),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12),
+        )
+        .padding(16)
+        .width(Fill)
+        .style(style::sheet_surface);
+        content = content.push(creator_sheet);
     }
 
+    let query = state.search_query.trim().to_lowercase();
+    let filtered: Vec<&CatalogEntry> = all_items
+        .iter()
+        .copied()
+        .filter(|entry| match state.library_filter {
+            LibraryFilter::All => true,
+            LibraryFilter::Native => entry.manifest.wallpaper_type != WallpaperType::Web,
+            LibraryFilter::Web => entry.manifest.wallpaper_type == WallpaperType::Web,
+        })
+        .filter(|entry| {
+            if query.is_empty() {
+                return true;
+            }
+            entry.manifest.name.to_lowercase().contains(&query)
+                || entry.manifest.description.to_lowercase().contains(&query)
+                || entry.manifest.id.to_lowercase().contains(&query)
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        let msg = if all_items.is_empty() {
+            "No wallpapers discovered yet. Click '+ New Wallpaper' to scaffold one."
+        } else {
+            "No wallpapers match your filter."
+        };
+        content = content.push(
+            container(text(msg).size(13).color(style::TEXT_SECONDARY))
+                .padding(32)
+                .width(Fill)
+                .center_x(Fill)
+                .style(style::sheet_surface),
+        );
+        return content.height(Fill).into();
+    }
+
+    let mut scroll_body = column![].spacing(18);
+
+    // Show the featured spotlight banner when browsing the full unfiltered catalog.
+    let show_spotlight = query.is_empty() && state.library_filter == LibraryFilter::All;
+    if show_spotlight {
+        if let Some(featured) = all_items
+            .iter()
+            .copied()
+            .find(|e| e.is_current)
+            .or_else(|| selected_entry(state))
+        {
+            scroll_body = scroll_body.push(view_spotlight_banner(state, featured));
+        }
+    }
+
+    let mut grid = column![].spacing(14);
+    for chunk in filtered.chunks(2) {
+        let mut row_items = row![].spacing(14);
+        for entry in chunk {
+            row_items = row_items.push(view_wallpaper_card(
+                entry,
+                state.selected_id.as_deref() == Some(entry.manifest.id.as_str()),
+            ));
+        }
+        if chunk.len() == 1 {
+            row_items = row_items.push(Space::new().width(Fill));
+        }
+        grid = grid.push(row_items);
+    }
+
+    scroll_body = scroll_body.push(
+        column![
+            row![
+                text(if show_spotlight {
+                    "All Scenes"
+                } else {
+                    "Results"
+                })
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+                Space::new().width(Fill),
+                text(format!("{} shown", filtered.len()))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(style::TEXT_MUTED),
+            ]
+            .align_y(Alignment::Center),
+            grid,
+        ]
+        .spacing(10),
+    );
+
+    content = content.push(
+        scrollable(container(scroll_body).padding(SCROLL_PAD))
+            .height(Fill)
+            .style(style::studio_scrollable),
+    );
     content.height(Fill).into()
 }
 
-fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Message> {
-    let type_badge = match entry.manifest.wallpaper_type {
-        WallpaperType::NativeShader => "Native Shader",
-        WallpaperType::NativeScene => "Native Scene",
-        WallpaperType::Web => "Web Scene",
+fn filter_segment(
+    label: &'static str,
+    target: LibraryFilter,
+    active: LibraryFilter,
+) -> Element<'static, Message> {
+    button(text(label).size(11.5).font(FONT_MEDIUM))
+        .padding([5, 12])
+        .style(style::segmented_item(target == active))
+        .on_press(Message::FilterChanged(target))
+        .into()
+}
+
+fn view_spotlight_banner<'a>(
+    state: &'a WallperUi,
+    entry: &'a CatalogEntry,
+) -> Element<'a, Message> {
+    let preview: Element<'a, Message> = if PathBuf::from(&entry.preview_path).is_file() {
+        image(image::Handle::from_path(&entry.preview_path))
+            .width(340)
+            .height(190)
+            .content_fit(ContentFit::Cover)
+            .border_radius(11)
+            .into()
+    } else {
+        container(text("No preview").size(12).color(style::TEXT_MUTED))
+            .width(340)
+            .height(190)
+            .center_x(340)
+            .center_y(190)
+            .style(style::inset_surface)
+            .into()
     };
 
+    let is_paused = state
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.health.as_ref())
+        .map(|h| h.paused)
+        .unwrap_or(false);
+
+    let badge = if entry.is_current {
+        let (lbl, col, bg) = if is_paused {
+            ("PAUSED ON DESKTOP", style::AMBER, style::AMBER_SOFT)
+        } else {
+            ("LIVE ON DESKTOP", style::LIVE, style::LIVE_SOFT)
+        };
+        container(
+            row![
+                container(Space::new().width(6).height(6)).style(style::dot_badge(col)),
+                text(lbl).size(10).font(FONT_SEMIBOLD).color(col),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 10])
+        .style(style::pill_badge(
+            bg,
+            col,
+            iced::Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+        ))
+    } else {
+        container(
+            text("SELECTED SCENE")
+                .size(10)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_SECONDARY),
+        )
+        .padding([4, 10])
+        .style(style::pill_badge(
+            style::BG_INSET,
+            style::TEXT_SECONDARY,
+            style::BORDER_HAIRLINE,
+        ))
+    };
+
+    let primary_cta = if entry.is_current {
+        button(text("Stop Live").size(12).font(FONT_MEDIUM))
+            .padding([8, 14])
+            .style(style::danger_button)
+            .on_press(Message::StopClicked)
+    } else {
+        button(text("Set Live").size(12).font(FONT_MEDIUM))
+            .padding([8, 16])
+            .style(style::primary_button)
+            .on_press(Message::ApplyClicked(entry.manifest.id.clone()))
+    };
+
+    container(
+        row![
+            preview,
+            column![
+                row![
+                    badge,
+                    Space::new().width(Fill),
+                    text(type_label(entry.manifest.wallpaper_type))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(style::TEXT_MUTED),
+                ]
+                .align_y(Alignment::Center),
+                Space::new().height(4),
+                text(&entry.manifest.name)
+                    .size(21)
+                    .font(FONT_SEMIBOLD)
+                    .color(style::TEXT_PRIMARY),
+                text(&entry.manifest.description)
+                    .size(12.5)
+                    .color(style::TEXT_SECONDARY),
+                Space::new().height(Fill),
+                row![
+                    primary_cta,
+                    button(text("Customize").size(12).font(FONT_MEDIUM))
+                        .padding([8, 14])
+                        .style(style::secondary_button)
+                        .on_press(Message::OpenCustomize(entry.manifest.id.clone())),
+                    button(text("Open Folder").size(12))
+                        .padding([8, 12])
+                        .style(style::ghost_button)
+                        .on_press(Message::OpenFolder(PathBuf::from(&entry.dir_path))),
+                ]
+                .spacing(8),
+            ]
+            .spacing(6)
+            .width(Fill)
+            .height(190),
+        ]
+        .spacing(20)
+        .align_y(Alignment::Center),
+    )
+    .padding(14)
+    .width(Fill)
+    .style(style::hero_surface)
+    .into()
+}
+
+fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Message> {
     let preview: Element<'_, Message> = if PathBuf::from(&entry.preview_path).is_file() {
         image(image::Handle::from_path(&entry.preview_path))
             .width(Fill)
-            .height(150)
+            .height(168)
             .content_fit(ContentFit::Cover)
-            .border_radius(8)
+            .border_radius(10)
             .into()
     } else {
         container(text("No preview").size(12).color(style::TEXT_MUTED))
             .width(Fill)
-            .height(150)
+            .height(168)
             .center_x(Fill)
-            .center_y(150)
-            .style(style::main_surface)
+            .center_y(168)
+            .style(style::inset_surface)
             .into()
     };
 
-    let status_pill = if entry.is_current {
-        container(text("Active").size(10).color(style::EMERALD))
-            .padding([3, 8])
-            .style(style::pill_badge(
-                iced::Color::from_rgba(0.133, 0.773, 0.369, 0.14),
-                style::EMERALD,
-            ))
+    let status_chip: Element<'_, Message> = if entry.is_current {
+        container(
+            row![
+                container(Space::new().width(6).height(6)).style(style::dot_badge(style::LIVE)),
+                text("Live").size(10.5).font(FONT_MEDIUM).color(style::LIVE),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(style::pill_badge(
+            style::LIVE_SOFT,
+            style::LIVE,
+            iced::Color::from_rgba(0.243, 0.769, 0.561, 0.25),
+        ))
+        .into()
     } else {
-        container(text(type_badge).size(10).color(style::TEXT_SECONDARY))
-            .padding([3, 8])
-            .style(style::pill_badge(style::BG_CARD_ALT, style::TEXT_SECONDARY))
+        text(type_label(entry.manifest.wallpaper_type))
+            .size(10.5)
+            .font(FONT_MONO)
+            .color(style::TEXT_MUTED)
+            .into()
     };
 
     let id_apply = entry.manifest.id.clone();
@@ -944,11 +1503,13 @@ fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Mess
     let id_sel = entry.manifest.id.clone();
 
     let action_btn = if entry.is_current {
-        button(text("Stop").size(12))
+        button(text("Stop").size(12).font(FONT_MEDIUM))
+            .padding([6, 13])
             .style(style::danger_button)
             .on_press(Message::StopClicked)
     } else {
-        button(text("Apply").size(12))
+        button(text("Apply").size(12).font(FONT_MEDIUM))
+            .padding([6, 14])
             .style(style::primary_button)
             .on_press(Message::ApplyClicked(id_apply))
     };
@@ -956,68 +1517,92 @@ fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Mess
     let select_btn = button(
         column![
             preview,
-            row![
-                column![
-                    text(&entry.manifest.name).size(15).color(style::TEXT_PRIMARY),
-                    text(type_badge).size(11).color(style::TEXT_MUTED),
+            column![
+                row![
+                    text(&entry.manifest.name)
+                        .size(15)
+                        .font(FONT_SEMIBOLD)
+                        .color(style::TEXT_PRIMARY),
+                    Space::new().width(Fill),
+                    status_chip,
                 ]
-                .spacing(2)
-                .width(Fill),
-                status_pill,
+                .align_y(Alignment::Center),
+                text(&entry.manifest.description)
+                    .size(11.5)
+                    .color(style::TEXT_SECONDARY),
             ]
-            .align_y(Alignment::Center),
-            text(&entry.manifest.description)
-                .size(11)
-                .color(style::TEXT_SECONDARY),
+            .spacing(4),
         ]
-        .spacing(10),
+        .spacing(12),
     )
     .padding(0)
-    .style(|_, _| button::Style {
-        text_color: style::TEXT_PRIMARY,
-        ..button::Style::default()
-    })
+    .style(style::transparent_button)
     .on_press(Message::SelectWallpaper(id_sel))
     .width(Fill);
 
     container(
         column![
             select_btn,
+            style::h_divider(),
             row![
                 action_btn,
-                button(text("Effects").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::OpenEffects(id_edit)),
+                button(text("Customize").size(12).font(FONT_MEDIUM))
+                    .padding([6, 11])
+                    .style(style::ghost_button)
+                    .on_press(Message::OpenCustomize(id_edit)),
                 Space::new().width(Fill),
-                button(text("Folder").size(11))
-                    .style(style::secondary_button)
+                button(text("Folder").size(11.5))
+                    .padding([6, 10])
+                    .style(style::ghost_button)
                     .on_press(Message::OpenFolder(PathBuf::from(&entry.dir_path))),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center),
         ]
         .spacing(10),
     )
     .padding(12)
     .width(Fill)
-    .style(if selected || entry.is_current {
-        style::active_card_surface
-    } else {
-        style::card_surface
-    })
+    .style(style::gallery_card(selected, entry.is_current))
     .into()
 }
 
-fn view_presets_tab(state: &WallperUi) -> Element<'_, Message> {
+fn view_customize_tab(state: &WallperUi) -> Element<'_, Message> {
     let Some(entry) = selected_entry(state) else {
-        return container(text("No wallpaper selected.").size(14).color(style::TEXT_SECONDARY))
-            .into();
+        return container(
+            text("No wallpaper selected.")
+                .size(14)
+                .color(style::TEXT_SECONDARY),
+        )
+        .into();
     };
 
-    let hero = view_hero_card(state, entry);
-    let mut controls_col = column![].spacing(10);
+    let header = row![
+        column![
+            text("Customize")
+                .size(26)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_PRIMARY),
+            text(format!(
+                "Presets & {} live parameters for {}",
+                entry.manifest.controls.len(),
+                entry.manifest.name
+            ))
+            .size(12.5)
+            .color(style::TEXT_MUTED),
+        ]
+        .spacing(3),
+        Space::new().width(Fill),
+        button(text("Reset Defaults").size(12).font(FONT_MEDIUM))
+            .padding([8, 13])
+            .style(style::secondary_button)
+            .on_press(Message::ResetDefaults),
+    ]
+    .align_y(Alignment::Center);
 
-    // Quick curated presets for built-in showcase wallpapers
+    let hero = view_hero_card(state, entry);
+    let mut scroll_col = column![hero].spacing(16);
+
     let quick_presets: Vec<(&str, Vec<(String, ParamValue)>)> = match entry.manifest.id.as_str() {
         "glass-rain" => vec![
             (
@@ -1249,87 +1834,73 @@ fn view_presets_tab(state: &WallperUi) -> Element<'_, Message> {
     };
 
     if !quick_presets.is_empty() {
-        let mut preset_row = row![].spacing(8);
-        for (label, vals) in quick_presets {
-            preset_row = preset_row.push(
-                button(text(label).size(12))
+        let mut preset_grid = column![].spacing(8);
+        for chunk in quick_presets.chunks(3) {
+            let mut r = row![].spacing(8);
+            for (label, vals) in chunk {
+                r = r.push(
+                    button(
+                        container(text(*label).size(12.5).font(FONT_MEDIUM))
+                            .width(Fill)
+                            .center_x(Fill),
+                    )
+                    .padding([10, 14])
+                    .width(Fill)
                     .style(style::secondary_button)
-                    .on_press(Message::ApplyPreset(vals)),
-            );
+                    .on_press(Message::ApplyPreset(vals.clone())),
+                );
+            }
+            for _ in chunk.len()..3 {
+                r = r.push(Space::new().width(Fill));
+            }
+            preset_grid = preset_grid.push(r);
         }
-        preset_row = preset_row.push(Space::new().width(Fill)).push(
-            button(text("Reset").size(12))
-                .style(style::secondary_button)
-                .on_press(Message::ResetDefaults),
-        );
 
-        controls_col = controls_col.push(
-            container(
-                column![
-                    text("Quick Mood Presets").size(13).color(style::TEXT_SECONDARY),
-                    preset_row,
-                ]
-                .spacing(8),
-            )
-            .padding(14)
-            .width(Fill)
-            .style(style::card_surface),
+        scroll_col = scroll_col.push(
+            column![
+                text("QUICK MOODS")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(style::TEXT_MUTED),
+                preset_grid,
+            ]
+            .spacing(8),
         );
     }
-
-    for ctrl in entry.manifest.controls.iter().take(5) {
-        controls_col = controls_col.push(view_control_row(state, ctrl));
-    }
-
-    column![
-        text("Presets").size(24).color(style::TEXT_PRIMARY),
-        hero,
-        scrollable(controls_col).height(Fill),
-    ]
-    .spacing(12)
-    .height(Fill)
-    .into()
-}
-
-fn view_effects_tab(state: &WallperUi) -> Element<'_, Message> {
-    let Some(entry) = selected_entry(state) else {
-        return container(text("No wallpaper selected.").size(14).color(style::TEXT_SECONDARY))
-            .into();
-    };
-
-    let hero = view_hero_card(state, entry);
-    let mut list = column![].spacing(10);
 
     if entry.manifest.controls.is_empty() {
-        list = list.push(
+        scroll_col = scroll_col.push(
             container(
                 text("This wallpaper does not expose configurable controls.")
                     .size(13)
                     .color(style::TEXT_SECONDARY),
             )
-            .padding(16)
+            .padding(24)
             .width(Fill)
-            .style(style::card_surface),
+            .style(style::sheet_surface),
         );
     } else {
-        for ctrl in &entry.manifest.controls {
-            list = list.push(view_control_row(state, ctrl));
-        }
+        let refs: Vec<&wallper_shared::manifest::ControlDef> =
+            entry.manifest.controls.iter().collect();
+        scroll_col = scroll_col.push(
+            column![
+                text("ALL PARAMETERS")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(style::TEXT_MUTED),
+                view_controls_sheet(state, &refs),
+            ]
+            .spacing(8),
+        );
     }
 
     column![
-        row![
-            text("Effects & Controls").size(24).color(style::TEXT_PRIMARY),
-            Space::new().width(Fill),
-            button(text("Reset Defaults").size(12))
-                .style(style::secondary_button)
-                .on_press(Message::ResetDefaults),
-        ]
-        .align_y(Alignment::Center),
-        hero,
-        scrollable(list).height(Fill),
+        header,
+        scrollable(container(scroll_col).padding(SCROLL_PAD))
+            .height(Fill)
+            .style(style::studio_scrollable),
     ]
-    .spacing(12)
+    .spacing(16)
     .height(Fill)
     .into()
 }
@@ -1337,18 +1908,18 @@ fn view_effects_tab(state: &WallperUi) -> Element<'_, Message> {
 fn view_hero_card<'a>(state: &'a WallperUi, entry: &'a CatalogEntry) -> Element<'a, Message> {
     let preview: Element<'a, Message> = if PathBuf::from(&entry.preview_path).is_file() {
         image(image::Handle::from_path(&entry.preview_path))
-            .width(260)
-            .height(146)
+            .width(248)
+            .height(140)
             .content_fit(ContentFit::Cover)
-            .border_radius(8)
+            .border_radius(10)
             .into()
     } else {
-        container(text("Preview").size(12).color(style::TEXT_MUTED))
-            .width(260)
-            .height(146)
-            .center_x(260)
-            .center_y(146)
-            .style(style::main_surface)
+        container(text("No preview").size(12).color(style::TEXT_MUTED))
+            .width(248)
+            .height(140)
+            .center_x(248)
+            .center_y(140)
+            .style(style::inset_surface)
             .into()
     };
 
@@ -1362,18 +1933,20 @@ fn view_hero_card<'a>(state: &'a WallperUi, entry: &'a CatalogEntry) -> Element<
         if is_paused {
             style::AMBER
         } else {
-            style::EMERALD
+            style::LIVE
         }
     } else {
         style::TEXT_MUTED
     };
 
     let apply_btn = if entry.is_current {
-        button(text("Stop Live").size(12))
+        button(text("Stop Live").size(12).font(FONT_MEDIUM))
+            .padding([7, 14])
             .style(style::danger_button)
             .on_press(Message::StopClicked)
     } else {
-        button(text("Apply to Desktop").size(12))
+        button(text("Apply to Desktop").size(12).font(FONT_MEDIUM))
+            .padding([7, 15])
             .style(style::primary_button)
             .on_press(Message::ApplyClicked(entry.manifest.id.clone()))
     };
@@ -1383,11 +1956,18 @@ fn view_hero_card<'a>(state: &'a WallperUi, entry: &'a CatalogEntry) -> Element<
             preview,
             column![
                 row![
-                    text(&entry.manifest.name).size(18).color(style::TEXT_PRIMARY),
+                    text(&entry.manifest.name)
+                        .size(18)
+                        .font(FONT_SEMIBOLD)
+                        .color(style::TEXT_PRIMARY),
+                    container(Space::new().width(7).height(7)).style(style::dot_badge(dot_col)),
                     Space::new().width(Fill),
-                    container(Space::new().width(10).height(10))
-                        .style(style::pill_badge(dot_col, dot_col)),
+                    text(type_label(entry.manifest.wallpaper_type))
+                        .size(10.5)
+                        .font(FONT_MONO)
+                        .color(style::TEXT_MUTED),
                 ]
+                .spacing(8)
                 .align_y(Alignment::Center),
                 text(&entry.manifest.description)
                     .size(12)
@@ -1395,26 +1975,46 @@ fn view_hero_card<'a>(state: &'a WallperUi, entry: &'a CatalogEntry) -> Element<
                 Space::new().height(Fill),
                 row![
                     apply_btn,
-                    button(text("All Wallpapers").size(12))
+                    button(text("Library").size(12).font(FONT_MEDIUM))
+                        .padding([7, 12])
                         .style(style::secondary_button)
                         .on_press(Message::SelectTab(NavTab::Wallpapers)),
                     button(text("Open Folder").size(12))
-                        .style(style::secondary_button)
+                        .padding([7, 12])
+                        .style(style::ghost_button)
                         .on_press(Message::OpenFolder(PathBuf::from(&entry.dir_path))),
                 ]
                 .spacing(8),
             ]
-            .spacing(8)
+            .spacing(6)
             .width(Fill)
-            .height(146),
+            .height(140),
         ]
         .spacing(16)
         .align_y(Alignment::Center),
     )
-    .padding(14)
+    .padding(12)
     .width(Fill)
-    .style(style::card_surface)
+    .style(style::hero_surface)
     .into()
+}
+
+/// Renders all controls inside one clean tonal sheet separated by 1px hairlines.
+fn view_controls_sheet<'a>(
+    state: &'a WallperUi,
+    controls: &[&'a wallper_shared::manifest::ControlDef],
+) -> Element<'a, Message> {
+    let mut rows = column![];
+    for (idx, ctrl) in controls.iter().enumerate() {
+        if idx > 0 {
+            rows = rows.push(style::h_divider());
+        }
+        rows = rows.push(view_control_row(state, ctrl));
+    }
+    container(rows)
+        .width(Fill)
+        .style(style::sheet_surface)
+        .into()
 }
 
 fn view_control_row<'a>(
@@ -1433,21 +2033,30 @@ fn view_control_row<'a>(
                 .unwrap_or_else(|| ctrl.default.as_f64().unwrap_or(0.5) as f32)
                 .clamp(min, max);
             let key = ctrl.id.clone();
-            let val_text = format!("{:.2}", val);
 
             column![
                 row![
-                    text(&ctrl.label).size(14).color(style::TEXT_PRIMARY),
+                    text(&ctrl.label)
+                        .size(13.5)
+                        .font(FONT_MEDIUM)
+                        .color(style::TEXT_PRIMARY),
                     Space::new().width(Fill),
-                    text(val_text).size(13).color(style::ACCENT_HOVER),
+                    container(
+                        text(format!("{val:.2}"))
+                            .size(11.5)
+                            .font(FONT_MONO)
+                            .color(style::TEXT_SECONDARY),
+                    )
+                    .padding([2, 8])
+                    .style(style::inset_surface),
                 ]
                 .align_y(Alignment::Center),
                 slider(min..=max, val, move |v| Message::SliderChanged(key.clone(), v))
                     .step(step)
                     .on_release(Message::SliderReleased)
-                    .style(style::fluent_slider),
+                    .style(style::studio_slider),
             ]
-            .spacing(8)
+            .spacing(10)
             .into()
         }
         ControlKind::Toggle => {
@@ -1457,12 +2066,17 @@ fn view_control_row<'a>(
             let key = ctrl.id.clone();
 
             row![
-                text(&ctrl.label).size(14).color(style::TEXT_PRIMARY),
+                text(&ctrl.label)
+                    .size(13.5)
+                    .font(FONT_MEDIUM)
+                    .color(style::TEXT_PRIMARY),
                 Space::new().width(Fill),
                 toggler(val)
-                    .label(if val { "ON" } else { "OFF" })
+                    .label(if val { "On" } else { "Off" })
+                    .size(18)
+                    .text_size(11.5)
                     .on_toggle(move |b| Message::ToggleChanged(key.clone(), b))
-                    .style(style::fluent_toggler),
+                    .style(style::studio_toggler),
             ]
             .align_y(Alignment::Center)
             .into()
@@ -1479,15 +2093,16 @@ fn view_control_row<'a>(
                 .map(|o| o.label.as_str())
                 .unwrap_or(active_val);
 
-            let mut pills_rows = column![].spacing(8);
-            for chunk in ctrl.options.chunks(5) {
-                let mut pills = row![].spacing(8);
+            let mut pills_rows = column![].spacing(6);
+            for chunk in ctrl.options.chunks(4) {
+                let mut pills = row![].spacing(6);
                 for opt in chunk {
                     let selected = opt.value == active_val;
                     let key = ctrl.id.clone();
                     let val = opt.value.clone();
                     pills = pills.push(
-                        button(text(&opt.label).size(12))
+                        button(text(&opt.label).size(12).font(FONT_MEDIUM))
+                            .padding([6, 12])
                             .style(style::option_pill(selected))
                             .on_press(Message::SelectChanged(key, val)),
                     );
@@ -1497,9 +2112,15 @@ fn view_control_row<'a>(
 
             column![
                 row![
-                    text(&ctrl.label).size(14).color(style::TEXT_PRIMARY),
+                    text(&ctrl.label)
+                        .size(13.5)
+                        .font(FONT_MEDIUM)
+                        .color(style::TEXT_PRIMARY),
                     Space::new().width(Fill),
-                    text(active_label).size(12).color(style::ACCENT_HOVER),
+                    text(active_label)
+                        .size(11.5)
+                        .font(FONT_MONO)
+                        .color(style::TEXT_MUTED),
                 ]
                 .align_y(Alignment::Center),
                 pills_rows,
@@ -1515,24 +2136,26 @@ fn view_control_row<'a>(
             let key = ctrl.id.clone();
 
             row![
-                text(&ctrl.label).size(14).color(style::TEXT_PRIMARY),
+                text(&ctrl.label)
+                    .size(13.5)
+                    .font(FONT_MEDIUM)
+                    .color(style::TEXT_PRIMARY),
                 Space::new().width(Fill),
+                container(Space::new().width(22).height(22)).style(style::color_swatch(hex)),
                 text_input("#rrggbb", hex)
                     .on_input(move |s| Message::ColorChanged(key.clone(), s))
-                    .width(120)
-                    .padding(6)
-                    .style(style::dark_input),
+                    .width(116)
+                    .padding([6, 10])
+                    .size(12)
+                    .style(style::studio_input),
             ]
+            .spacing(10)
             .align_y(Alignment::Center)
             .into()
         }
     };
 
-    container(body)
-        .padding([12, 16])
-        .width(Fill)
-        .style(style::card_surface)
-        .into()
+    container(body).padding([14, 18]).width(Fill).into()
 }
 
 fn view_settings_tab(state: &WallperUi) -> Element<'_, Message> {
@@ -1543,213 +2166,582 @@ fn view_settings_tab(state: &WallperUi) -> Element<'_, Message> {
         .map(|s| PathBuf::from(&s.catalog.wallpapers_dir))
         .unwrap_or_else(wallper_shared::paths::resolve_wallpapers_dir);
 
-    let daemon_card = if let Some(h) = health {
+    let header = column![
+        text("Settings")
+            .size(26)
+            .font(FONT_SEMIBOLD)
+            .color(style::TEXT_PRIMARY),
+        text("Engine telemetry, frame pacing, and desktop behavior")
+            .size(12.5)
+            .color(style::TEXT_MUTED),
+    ]
+    .spacing(3);
+
+    let telemetry_sheet = if let Some(h) = health {
         container(
             column![
-                text("wallper-core Daemon Telemetry").size(15).color(style::TEXT_PRIMARY),
                 row![
-                    metric_box("Private WS", &format!("{:.2} MB", h.memory.private_working_set_mb)),
-                    metric_box("Working Set", &format!("{:.2} MB", h.memory.working_set_mb)),
-                    metric_box("Commit", &format!("{:.2} MB", h.memory.private_bytes_mb)),
-                    metric_box("Render Rate", &format!("{:.1} FPS", h.fps)),
+                    metric_cell(
+                        "PRIVATE WS",
+                        &format!("{:.1} MB", h.memory.private_working_set_mb),
+                    ),
+                    style::v_divider(38.0),
+                    metric_cell(
+                        "WORKING SET",
+                        &format!("{:.1} MB", h.memory.working_set_mb),
+                    ),
+                    style::v_divider(38.0),
+                    metric_cell("COMMIT", &format!("{:.1} MB", h.memory.private_bytes_mb)),
+                    style::v_divider(38.0),
+                    metric_cell("RENDER RATE", &format!("{:.1} FPS", h.fps)),
                 ]
-                .spacing(10),
-                text(format!(
-                    "PID: {} · Tracked Windows: {} · Pause Reason: {}",
-                    h.pid,
-                    h.window_count,
-                    h.pause_reason.as_deref().unwrap_or("none")
-                ))
-                .size(12)
-                .color(style::TEXT_SECONDARY),
+                .spacing(18)
+                .align_y(Alignment::Center),
+                style::h_divider(),
+                row![
+                    text(format!("PID {}", h.pid))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(style::TEXT_MUTED),
+                    text("·").size(11).color(style::TEXT_MUTED),
+                    text(format!("{} tracked windows", h.window_count))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(style::TEXT_MUTED),
+                    Space::new().width(Fill),
+                    text(format!(
+                        "Pause reason: {}",
+                        h.pause_reason.as_deref().unwrap_or("none")
+                    ))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(style::TEXT_MUTED),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10),
+            .spacing(14),
         )
-        .padding(16)
+        .padding([16, 20])
         .width(Fill)
-        .style(style::card_surface)
+        .style(style::sheet_surface)
     } else {
         container(
-            text("wallper-core is currently offline.")
-                .size(13)
-                .color(style::TEXT_SECONDARY),
-        )
-        .padding(16)
-        .width(Fill)
-        .style(style::card_surface)
-    };
-
-    let mode_desc = match state.pause_mode {
-        PauseMode::AlwaysActive => "Wallpaper keeps animating even when open apps cover the desktop.",
-        PauseMode::Maximized => "Pauses only when a maximized or fullscreen window covers the screen.",
-        PauseMode::AnyWindow => "Stops rendering whenever any normal window is open; resumes on desktop view.",
-    };
-
-    let perf_card = container(
-        column![
-            text("Performance & Window Behavior").size(15).color(style::TEXT_PRIMARY),
             row![
-                text("Wallpaper Frame Rate").size(13).color(style::TEXT_PRIMARY),
-                Space::new().width(Fill),
-                button(text("−").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::StepFps(-1.0)),
-                text(format!("{:.0} FPS", state.target_fps))
+                container(Space::new().width(7).height(7))
+                    .style(style::dot_badge(style::TEXT_MUTED)),
+                text("wallper-core is currently offline.")
                     .size(13)
-                    .color(style::ACCENT_HOVER),
-                button(text("+").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::StepFps(1.0)),
+                    .color(style::TEXT_SECONDARY),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            slider(1.0_f32..=60.0_f32, state.target_fps, Message::TargetFpsChanged)
-                .step(1.0_f32)
-                .on_release(Message::TargetFpsReleased)
-                .style(style::fluent_slider),
-            row![
-                button(text("1 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 1.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(1.0)),
-                button(text("3 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 3.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(3.0)),
-                button(text("5 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 5.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(5.0)),
-                button(text("6 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 6.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(6.0)),
-                button(text("8 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 8.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(8.0)),
-                button(text("15 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 15.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(15.0)),
-                button(text("30 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 30.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(30.0)),
-                button(text("60 FPS").size(11))
-                    .style(style::option_pill((state.target_fps - 60.0).abs() < 0.5))
-                    .on_press(Message::SetTargetFpsPreset(60.0)),
-            ]
-            .spacing(6),
-            Space::new().height(4),
-            text("Window Activity Mode").size(13).color(style::TEXT_PRIMARY),
-            row![
-                button(text("Keep Always Active").size(12))
-                    .style(style::option_pill(state.pause_mode == PauseMode::AlwaysActive))
-                    .on_press(Message::PauseModeChanged(PauseMode::AlwaysActive)),
-                button(text("Pause on Maximized").size(12))
-                    .style(style::option_pill(state.pause_mode == PauseMode::Maximized))
-                    .on_press(Message::PauseModeChanged(PauseMode::Maximized)),
-                button(text("Pause on Any Window").size(12))
-                    .style(style::option_pill(state.pause_mode == PauseMode::AnyWindow))
-                    .on_press(Message::PauseModeChanged(PauseMode::AnyWindow)),
-            ]
-            .spacing(8),
-            text(mode_desc).size(11).color(style::TEXT_MUTED),
-            Space::new().height(4),
-            text("3D Scene Camera Movement").size(13).color(style::TEXT_PRIMARY),
-            row![
-                button(text("Mouse Parallax").size(12))
-                    .style(style::option_pill(!state.static_camera))
-                    .on_press(Message::StaticCameraChanged(false)),
-                button(text("Stop Camera (Static)").size(12))
-                    .style(style::option_pill(state.static_camera))
-                    .on_press(Message::StaticCameraChanged(true)),
-            ]
-            .spacing(8),
-            text(if state.static_camera {
-                "Camera locked completely still — desktop mouse movement will not pan interactive 3D rooms."
-            } else {
-                "Subtle gentle camera parallax follows your desktop cursor."
-            })
-            .size(11)
-            .color(style::TEXT_MUTED),
-        ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Fill)
-    .style(style::card_surface);
+        )
+        .padding([16, 20])
+        .width(Fill)
+        .style(style::sheet_surface)
+    };
 
-    let paths_card = container(
+    let mode_desc = match state.pause_mode {
+        PauseMode::AlwaysActive => "Keeps animating even when apps cover the desktop.",
+        PauseMode::Maximized => "Pauses automatically when a maximized or fullscreen app is open.",
+        PauseMode::AnyWindow => "Pauses whenever any normal window is open; resumes on desktop.",
+    };
+
+    let perf_sheet = container(
         column![
-            text("Paths & Lifecycle").size(15).color(style::TEXT_PRIMARY),
-            text(format!("Wallpapers: {}", wallpapers_dir.display()))
-                .size(12)
-                .color(style::TEXT_SECONDARY),
-            text(format!("Data & Discovery: {}", local_data_dir().display()))
-                .size(12)
-                .color(style::TEXT_SECONDARY),
-            text("Closing this window terminates wallper-ui.exe completely (0 MB residual UI RAM) while wallper-core keeps running in the system tray.")
-                .size(12)
-                .color(style::TEXT_MUTED),
-            row![
+            // Frame Rate row
+            container(
                 column![
-                    text("Start with Windows").size(13).color(style::TEXT_PRIMARY),
-                    text("Launches wallper-core silently in the system tray when you sign in to Windows.")
-                        .size(11)
-                        .color(style::TEXT_MUTED),
+                    row![
+                        column![
+                            text("Frame Rate")
+                                .size(13.5)
+                                .font(FONT_MEDIUM)
+                                .color(style::TEXT_PRIMARY),
+                            text("Lower values reduce GPU usage on laptops and idle desktops.")
+                                .size(11.5)
+                                .color(style::TEXT_MUTED),
+                        ]
+                        .spacing(2),
+                        Space::new().width(Fill),
+                        button(text("−").size(13))
+                            .padding([4, 10])
+                            .style(style::secondary_button)
+                            .on_press(Message::StepFps(-1.0)),
+                        container(
+                            text(format!("{:.0} FPS", state.target_fps))
+                                .size(12)
+                                .font(FONT_MONO)
+                                .color(style::TEXT_PRIMARY),
+                        )
+                        .padding([5, 10])
+                        .style(style::inset_surface),
+                        button(text("+").size(13))
+                            .padding([4, 10])
+                            .style(style::secondary_button)
+                            .on_press(Message::StepFps(1.0)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    slider(1.0_f32..=60.0_f32, state.target_fps, Message::TargetFpsChanged)
+                        .step(1.0_f32)
+                        .on_release(Message::TargetFpsReleased)
+                        .style(style::studio_slider),
+                    row![
+                        fps_chip(1.0, state.target_fps),
+                        fps_chip(3.0, state.target_fps),
+                        fps_chip(5.0, state.target_fps),
+                        fps_chip(6.0, state.target_fps),
+                        fps_chip(8.0, state.target_fps),
+                        fps_chip(15.0, state.target_fps),
+                        fps_chip(30.0, state.target_fps),
+                        fps_chip(60.0, state.target_fps),
+                    ]
+                    .spacing(6),
                 ]
-                .spacing(2)
-                .width(Fill),
-                toggler(state.autostart_enabled)
-                    .on_toggle(Message::AutoStartToggled)
-                    .style(style::fluent_toggler),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            row![
-                button(text("Open Wallpapers Folder").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::OpenFolder(wallpapers_dir)),
-                button(text("Open Data Folder").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::OpenFolder(local_data_dir())),
-                button(text("Reload Catalog").size(12))
-                    .style(style::secondary_button)
-                    .on_press(Message::ReloadClicked),
-            ]
-            .spacing(8),
-        ]
-        .spacing(10),
+                .spacing(12),
+            )
+            .padding([16, 20]),
+            style::h_divider(),
+            // Window Behavior row
+            container(
+                column![
+                    row![
+                        column![
+                            text("Window Activity")
+                                .size(13.5)
+                                .font(FONT_MEDIUM)
+                                .color(style::TEXT_PRIMARY),
+                            text(mode_desc).size(11.5).color(style::TEXT_MUTED),
+                        ]
+                        .spacing(2)
+                        .width(Fill),
+                    ],
+                    container(
+                        row![
+                            button(text("Always Active").size(12).font(FONT_MEDIUM))
+                                .padding([6, 14])
+                                .style(style::segmented_item(
+                                    state.pause_mode == PauseMode::AlwaysActive,
+                                ))
+                                .on_press(Message::PauseModeChanged(PauseMode::AlwaysActive)),
+                            button(text("Pause on Maximized").size(12).font(FONT_MEDIUM))
+                                .padding([6, 14])
+                                .style(style::segmented_item(
+                                    state.pause_mode == PauseMode::Maximized,
+                                ))
+                                .on_press(Message::PauseModeChanged(PauseMode::Maximized)),
+                            button(text("Pause on Any Window").size(12).font(FONT_MEDIUM))
+                                .padding([6, 14])
+                                .style(style::segmented_item(
+                                    state.pause_mode == PauseMode::AnyWindow,
+                                ))
+                                .on_press(Message::PauseModeChanged(PauseMode::AnyWindow)),
+                        ]
+                        .spacing(2)
+                        .padding(3),
+                    )
+                    .style(style::segmented_track),
+                ]
+                .spacing(10),
+            )
+            .padding([16, 20]),
+            style::h_divider(),
+            // 3D Camera row
+            container(
+                row![
+                    column![
+                        text("3D Camera Parallax")
+                            .size(13.5)
+                            .font(FONT_MEDIUM)
+                            .color(style::TEXT_PRIMARY),
+                        text(if state.static_camera {
+                            "Locked still — mouse movement will not pan 3D scenes."
+                        } else {
+                            "Gentle parallax follows your desktop cursor."
+                        })
+                        .size(11.5)
+                        .color(style::TEXT_MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    container(
+                        row![
+                            button(text("Parallax").size(12).font(FONT_MEDIUM))
+                                .padding([6, 13])
+                                .style(style::segmented_item(!state.static_camera))
+                                .on_press(Message::StaticCameraChanged(false)),
+                            button(text("Locked").size(12).font(FONT_MEDIUM))
+                                .padding([6, 13])
+                                .style(style::segmented_item(state.static_camera))
+                                .on_press(Message::StaticCameraChanged(true)),
+                        ]
+                        .spacing(2)
+                        .padding(3),
+                    )
+                    .style(style::segmented_track),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([16, 20]),
+        ],
     )
-    .padding(16)
     .width(Fill)
-    .style(style::card_surface);
+    .style(style::sheet_surface);
+
+    let system_sheet = container(
+        column![
+            container(
+                row![
+                    column![
+                        text("Start with Windows")
+                            .size(13.5)
+                            .font(FONT_MEDIUM)
+                            .color(style::TEXT_PRIMARY),
+                        text("Launches wallper-core silently in the system tray on sign-in.")
+                            .size(11.5)
+                            .color(style::TEXT_MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    toggler(state.autostart_enabled)
+                        .size(18)
+                        .on_toggle(Message::AutoStartToggled)
+                        .style(style::studio_toggler),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([16, 20]),
+            style::h_divider(),
+            container(
+                row![
+                    column![
+                        row![
+                            text("Updates")
+                                .size(13.5)
+                                .font(FONT_MEDIUM)
+                                .color(style::TEXT_PRIMARY),
+                            text(format!("v{}", updater::current_version()))
+                                .size(11)
+                                .font(FONT_MONO)
+                                .color(style::TEXT_MUTED),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                        text(match state.update_phase {
+                            updater::UpdatePhase::Checking => {
+                                "Checking GitHub Releases...".to_string()
+                            }
+                            updater::UpdatePhase::UpToDate => {
+                                "You're on the latest version.".to_string()
+                            }
+                            updater::UpdatePhase::Available => state
+                                .update_info
+                                .as_ref()
+                                .map(|i| format!("Version {} is ready to install.", i.version))
+                                .unwrap_or_else(|| "Update available.".to_string()),
+                            updater::UpdatePhase::Downloading => {
+                                "Downloading installer...".to_string()
+                            }
+                            updater::UpdatePhase::Installing => {
+                                "Launching installer...".to_string()
+                            }
+                            updater::UpdatePhase::Error => state
+                                .update_error
+                                .clone()
+                                .unwrap_or_else(|| "Update check failed.".to_string()),
+                            updater::UpdatePhase::Idle => {
+                                "Checks silently on launch for new releases.".to_string()
+                            }
+                        })
+                        .size(11.5)
+                        .color(if state.update_phase == updater::UpdatePhase::Error {
+                            style::DANGER
+                        } else {
+                            style::TEXT_MUTED
+                        }),
+                    ]
+                    .spacing(2)
+                    .width(Fill),
+                    if state.update_phase == updater::UpdatePhase::Available {
+                        button(text("Update Now").size(12).font(FONT_MEDIUM))
+                            .padding([7, 14])
+                            .style(style::primary_button)
+                            .on_press(Message::InstallUpdateClicked)
+                    } else if state.update_phase == updater::UpdatePhase::Checking
+                        || state.update_phase == updater::UpdatePhase::Downloading
+                    {
+                        button(text("Working...").size(12).font(FONT_MEDIUM))
+                            .padding([7, 14])
+                            .style(style::secondary_button)
+                    } else {
+                        button(text("Check for Updates").size(12).font(FONT_MEDIUM))
+                            .padding([7, 13])
+                            .style(style::secondary_button)
+                            .on_press(Message::CheckForUpdates(true))
+                    },
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([16, 20]),
+            style::h_divider(),
+            container(
+                column![
+                    row![
+                        text("Wallpapers").size(12).font(FONT_MEDIUM).color(style::TEXT_SECONDARY).width(96),
+                        text(wallpapers_dir.display().to_string())
+                            .size(11.5)
+                            .font(FONT_MONO)
+                            .color(style::TEXT_MUTED),
+                    ]
+                    .align_y(Alignment::Center),
+                    row![
+                        text("Data Dir").size(12).font(FONT_MEDIUM).color(style::TEXT_SECONDARY).width(96),
+                        text(local_data_dir().display().to_string())
+                            .size(11.5)
+                            .font(FONT_MONO)
+                            .color(style::TEXT_MUTED),
+                    ]
+                    .align_y(Alignment::Center),
+                    text("Closing this window exits wallper-ui.exe completely (0 MB UI RAM) while wallper-core stays in the tray.")
+                        .size(11.5)
+                        .color(style::TEXT_MUTED),
+                    Space::new().height(2),
+                    row![
+                        button(text("Open Wallpapers").size(12).font(FONT_MEDIUM))
+                            .padding([7, 13])
+                            .style(style::secondary_button)
+                            .on_press(Message::OpenFolder(wallpapers_dir)),
+                        button(text("Open Data Folder").size(12).font(FONT_MEDIUM))
+                            .padding([7, 13])
+                            .style(style::secondary_button)
+                            .on_press(Message::OpenFolder(local_data_dir())),
+                        button(text("Reload Catalog").size(12).font(FONT_MEDIUM))
+                            .padding([7, 13])
+                            .style(style::ghost_button)
+                            .on_press(Message::ReloadClicked),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(10),
+            )
+            .padding([16, 20]),
+        ],
+    )
+    .width(Fill)
+    .style(style::sheet_surface);
+
+    let scroll_body = column![
+        column![
+            text("ENGINE TELEMETRY")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+            telemetry_sheet,
+        ]
+        .spacing(8),
+        column![
+            text("PERFORMANCE")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+            perf_sheet,
+        ]
+        .spacing(8),
+        column![
+            text("SYSTEM & STORAGE")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+            system_sheet,
+        ]
+        .spacing(8),
+    ]
+    .spacing(18);
 
     column![
-        text("Settings").size(24).color(style::TEXT_PRIMARY),
-        scrollable(column![daemon_card, perf_card, paths_card].spacing(12)).height(Fill),
+        header,
+        scrollable(container(scroll_body).padding(SCROLL_PAD))
+            .height(Fill)
+            .style(style::studio_scrollable),
     ]
-    .spacing(12)
+    .spacing(16)
     .height(Fill)
     .into()
 }
 
-fn metric_box<'a>(label: &'a str, value: &str) -> Element<'a, Message> {
-    container(
-        column![
-            text(label).size(11).color(style::TEXT_MUTED),
-            text(value.to_string()).size(16).color(style::TEXT_PRIMARY),
-        ]
-        .spacing(3),
-    )
-    .padding([10, 12])
+fn fps_chip(fps: f32, current: f32) -> Element<'static, Message> {
+    let selected = (current - fps).abs() < 0.5;
+    button(text(format!("{fps:.0}")).size(11.5).font(FONT_MONO))
+        .padding([5, 11])
+        .style(style::option_pill(selected))
+        .on_press(Message::SetTargetFpsPreset(fps))
+        .into()
+}
+
+fn metric_cell<'a>(label: &'a str, value: &str) -> Element<'a, Message> {
+    column![
+        text(label)
+            .size(10)
+            .font(FONT_SEMIBOLD)
+            .color(style::TEXT_MUTED),
+        text(value.to_string())
+            .size(18)
+            .font(FONT_SEMIBOLD)
+            .color(style::TEXT_PRIMARY),
+    ]
+    .spacing(4)
     .width(Fill)
-    .style(style::main_surface)
     .into()
 }
 
+fn view_update_banner(state: &WallperUi) -> Option<Element<'_, Message>> {
+    if state.update_dismissed {
+        return None;
+    }
+    let info = state.update_info.as_ref()?;
+    match state.update_phase {
+        updater::UpdatePhase::Available
+        | updater::UpdatePhase::Downloading
+        | updater::UpdatePhase::Installing
+        | updater::UpdatePhase::Error => {}
+        _ => return None,
+    }
+
+    let (subtitle, accent_col) = match state.update_phase {
+        updater::UpdatePhase::Downloading => (
+            "Downloading installer from GitHub Releases...".to_string(),
+            style::LIVE,
+        ),
+        updater::UpdatePhase::Installing => ("Launching installer...".to_string(), style::LIVE),
+        updater::UpdatePhase::Error => (
+            state
+                .update_error
+                .clone()
+                .unwrap_or_else(|| "Download failed.".to_string()),
+            style::DANGER,
+        ),
+        _ => (
+            info.notes
+                .clone()
+                .unwrap_or_else(|| "A newer Wallper release is ready to install.".to_string()),
+            style::LIVE,
+        ),
+    };
+
+    let primary_action: Element<'_, Message> = match state.update_phase {
+        updater::UpdatePhase::Downloading => {
+            button(text("Downloading...").size(11.5).font(FONT_MEDIUM))
+                .padding([6, 13])
+                .style(style::secondary_button)
+                .into()
+        }
+        updater::UpdatePhase::Installing => {
+            button(text("Installing...").size(11.5).font(FONT_MEDIUM))
+                .padding([6, 13])
+                .style(style::secondary_button)
+                .into()
+        }
+        _ => button(
+            text(if info.asset_url.is_some() {
+                "Update Now"
+            } else {
+                "Download"
+            })
+            .size(11.5)
+            .font(FONT_MEDIUM),
+        )
+        .padding([6, 14])
+        .style(style::primary_button)
+        .on_press(Message::InstallUpdateClicked)
+        .into(),
+    };
+
+    Some(
+        container(
+            row![
+                container(Space::new().width(8).height(8)).style(style::dot_badge(accent_col)),
+                column![
+                    row![
+                        text(format!("Wallper v{} available", info.version))
+                            .size(13)
+                            .font(FONT_SEMIBOLD)
+                            .color(style::TEXT_PRIMARY),
+                        text(format!("({})", info.tag))
+                            .size(10.5)
+                            .font(FONT_MONO)
+                            .color(style::TEXT_MUTED),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text(subtitle).size(11.5).color(style::TEXT_SECONDARY),
+                ]
+                .spacing(2)
+                .width(Fill),
+                button(text("Notes").size(11.5))
+                    .padding([6, 10])
+                    .style(style::ghost_button)
+                    .on_press(Message::OpenReleasePage(info.release_url.clone())),
+                button(text("Later").size(11.5))
+                    .padding([6, 10])
+                    .style(style::ghost_button)
+                    .on_press(Message::DismissUpdateBanner),
+                primary_action,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([11, 14])
+        .width(Fill)
+        .style(style::sheet_surface)
+        .into(),
+    )
+}
+
 fn view_status_bar(state: &WallperUi) -> Element<'_, Message> {
-    let color = if state.status_is_error {
+    let (_, dot_col, _) = engine_status(state);
+    let msg_color = if state.status_is_error {
         style::DANGER
     } else {
-        style::TEXT_SECONDARY
+        style::TEXT_MUTED
     };
-    row![text(&state.status_banner).size(11).color(color)]
-        .align_y(Alignment::Center)
-        .into()
+    let right_text = state
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.health.as_ref())
+        .map(|h| {
+            format!(
+                "PID {}  ·  {:.0} MB  ·  {:.0} FPS",
+                h.pid,
+                h.memory.private_working_set_mb,
+                if h.paused { 0.0 } else { h.fps }
+            )
+        })
+        .unwrap_or_else(|| "Offline".to_string());
+
+    container(
+        row![
+            container(Space::new().width(6).height(6)).style(style::dot_badge(if state.status_is_error {
+                style::DANGER
+            } else {
+                dot_col
+            })),
+            text(&state.status_banner).size(11).color(msg_color),
+            Space::new().width(Fill),
+            text(right_text)
+                .size(10.5)
+                .font(FONT_MONO)
+                .color(style::TEXT_MUTED),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([9, 28])
+    .width(Fill)
+    .style(style::sidebar_surface)
+    .into()
 }

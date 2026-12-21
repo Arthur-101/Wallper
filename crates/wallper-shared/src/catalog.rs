@@ -40,7 +40,7 @@ impl Default for PresetsStore {
     fn default() -> Self {
         Self {
             last_active_id: None,
-            target_fps: 6.0,
+            target_fps: 15.0,
             pause_mode: PauseMode::Maximized,
             auto_pause_maximized: true,
             static_camera: false,
