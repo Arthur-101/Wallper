@@ -41,10 +41,19 @@ impl WebHostManager {
 
         let exe = std::env::current_exe()
             .map_err(|e| format!("Cannot resolve wallper-core path: {e}"))?;
-        let web_exe = exe.with_file_name("wallper-web-host.exe");
+        let web_exe = if cfg!(windows) {
+            exe.with_file_name("wallper-web-host.exe")
+        } else {
+            exe.with_file_name("wallper-web-host")
+        };
         if !web_exe.is_file() {
             return Err(format!(
-                "wallper-web-host.exe not found at {}",
+                "{} not found at {}",
+                if cfg!(windows) {
+                    "wallper-web-host.exe"
+                } else {
+                    "wallper-web-host"
+                },
                 web_exe.display()
             ));
         }
@@ -74,7 +83,7 @@ impl WebHostManager {
 
         let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed launching wallper-web-host.exe: {e}"))?;
+            .map_err(|e| format!("Failed launching wallper-web-host: {e}"))?;
         self.child = Some(child);
         self.active_id = Some(id.to_string());
         Ok(())

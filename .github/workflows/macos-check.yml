@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-macos-ui:
+  build-macos:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -23,19 +23,77 @@ jobs:
       - name: Run shared & UI tests
         run: cargo test -p wallper-shared -p wallper-ui
 
-      - name: Build wallper-ui (release, Apple Silicon)
-        run: cargo build --release -p wallper-ui
+      - name: Build wallper-ui & wallper-core (release, Apple Silicon)
+        run: cargo build --release -p wallper-ui -p wallper-core
 
-      - name: Stage macOS preview bundle
+      - name: Build Wallper.app bundle & DMG
         run: |
-          mkdir -p dist/Wallper-UI-macos-arm64
-          cp target/release/wallper-ui dist/Wallper-UI-macos-arm64/
-          cp -R wallpapers dist/Wallper-UI-macos-arm64/
-          cp README.md LICENSE dist/Wallper-UI-macos-arm64/
-          tar -C dist -czf dist/Wallper-UI-macos-arm64.tar.gz Wallper-UI-macos-arm64
+          set -euo pipefail
+          APP="dist/Wallper.app"
+          rm -rf dist
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-      - name: Upload macOS UI artifact
+          cp target/release/wallper-ui "$APP/Contents/MacOS/"
+          cp target/release/wallper-core "$APP/Contents/MacOS/"
+          chmod +x "$APP/Contents/MacOS/wallper-ui" "$APP/Contents/MacOS/wallper-core"
+          cp -R wallpapers "$APP/Contents/Resources/wallpapers"
+
+          # Generate .icns icon from assets/wallper.png
+          ICONSET="dist/Wallper.iconset"
+          mkdir -p "$ICONSET"
+          sips -z 16 16     assets/wallper.png --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32     assets/wallper.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     assets/wallper.png --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64     assets/wallper.png --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   assets/wallper.png --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256   assets/wallper.png --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   assets/wallper.png --out "$ICONSET/icon_256x256.png" >/dev/null
+          sips -z 512 512   assets/wallper.png --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   assets/wallper.png --out "$ICONSET/icon_512x512.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Wallper.icns"
+          rm -rf "$ICONSET"
+
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>Wallper</string>
+            <key>CFBundleDisplayName</key>
+            <string>Wallper</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.arthur101.wallper</string>
+            <key>CFBundleVersion</key>
+            <string>1.1.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.1.0</string>
+            <key>CFBundleExecutable</key>
+            <string>wallper-ui</string>
+            <key>CFBundleIconFile</key>
+            <string>Wallper</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>13.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+
+          # Ad-hoc sign so Apple Silicon can run it locally
+          codesign --force --deep --sign - "$APP"
+
+          # Stage DMG with /Applications shortcut
+          mkdir -p dist/dmg-stage
+          cp -R "$APP" dist/dmg-stage/Wallper.app
+          ln -s /Applications dist/dmg-stage/Applications
+          cp README.md LICENSE dist/dmg-stage/
+          hdiutil create -volname "Wallper" -srcfolder dist/dmg-stage -ov -format UDZO dist/Wallper-v1.1.0-macos-arm64.dmg
+
+      - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Wallper-UI-macos-arm64
-          path: dist/Wallper-UI-macos-arm64.tar.gz
+          name: Wallper-v1.1.0-macos-arm64
+          path: dist/Wallper-v1.1.0-macos-arm64.dmg

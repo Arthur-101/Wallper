@@ -1,10 +1,14 @@
 use wallper_shared::catalog::PauseMode;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HWND;
+#[cfg(windows)]
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 
+#[cfg(windows)]
 pub const WTS_SESSION_LOCK: usize = 7;
+#[cfg(windows)]
 pub const WTS_SESSION_UNLOCK: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +18,7 @@ pub struct PauseSnapshot {
 }
 
 pub struct AutoPauseController {
+    #[cfg(windows)]
     registered_hwnd: Option<HWND>,
     pub manual_paused: bool,
     pub session_locked: bool,
@@ -25,6 +30,7 @@ pub struct AutoPauseController {
 impl AutoPauseController {
     pub fn new() -> Self {
         Self {
+            #[cfg(windows)]
             registered_hwnd: None,
             manual_paused: false,
             session_locked: false,
@@ -34,6 +40,7 @@ impl AutoPauseController {
         }
     }
 
+    #[cfg(windows)]
     pub fn attach_session_notifications(&mut self, hwnd: HWND) {
         unsafe {
             if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != 0 {
@@ -89,6 +96,7 @@ impl AutoPauseController {
 
 impl Drop for AutoPauseController {
     fn drop(&mut self) {
+        #[cfg(windows)]
         if let Some(hwnd) = self.registered_hwnd.take() {
             unsafe {
                 let _ = WTSUnRegisterSessionNotification(hwnd);

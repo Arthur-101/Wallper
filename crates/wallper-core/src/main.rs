@@ -1,50 +1,132 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod audio;
 mod auto_pause;
+#[cfg(windows)]
 mod desktop_input;
+#[cfg(windows)]
 mod edge_overlay;
 mod hot_reload;
 mod ipc_server;
+#[cfg(windows)]
 mod media;
 mod memory;
 mod renderer;
 mod scene3d;
 mod tray;
 mod web_host;
+#[cfg(windows)]
 mod win32_host;
+#[cfg(windows)]
 mod window_tracker;
 
+#[cfg(target_os = "macos")]
+mod macos_host;
+#[cfg(target_os = "macos")]
+mod macos_input;
+#[cfg(target_os = "macos")]
+mod macos_main;
+#[cfg(target_os = "macos")]
+mod macos_objc;
+#[cfg(target_os = "macos")]
+mod macos_tray;
+#[cfg(target_os = "macos")]
+mod macos_windows;
+#[cfg(target_os = "macos")]
+use macos_input as desktop_input;
+#[cfg(target_os = "macos")]
+use macos_windows as window_tracker;
+
+#[cfg(not(windows))]
+mod media {
+    use wallper_shared::ipc::WsBroadcast;
+
+    #[derive(Clone, PartialEq, Eq, Default)]
+    pub struct CachedMediaState {
+        pub title: String,
+        pub artist: String,
+        pub playing: bool,
+        pub cover_data_url: Option<String>,
+    }
+
+    pub fn into_ws_broadcast(m: &CachedMediaState) -> WsBroadcast {
+        WsBroadcast::MediaInfo {
+            title: m.title.clone(),
+            artist: m.artist.clone(),
+            playing: m.playing,
+            cover_data_url: m.cover_data_url.clone(),
+        }
+    }
+}
+
+#[cfg(windows)]
 use audio::AudioCaptureService;
+#[cfg(windows)]
 use auto_pause::AutoPauseController;
+#[cfg(windows)]
 use media::{MediaSessionService, into_ws_broadcast};
+#[cfg(windows)]
 use desktop_input::DesktopInputTracker;
+#[cfg(windows)]
 use edge_overlay::EdgeSplashOverlay;
+#[cfg(windows)]
 use hot_reload::HotReloadWatcher;
+#[cfg(windows)]
 use ipc_server::{IpcServer, SharedSnapshot, forward_cli_to_running_instance};
+#[cfg(windows)]
 use memory::trim_working_set;
+#[cfg(windows)]
 use renderer::NativeRenderer;
+#[cfg(windows)]
 use std::collections::BTreeMap;
+#[cfg(windows)]
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
+#[cfg(windows)]
 use std::ptr::null_mut;
+#[cfg(windows)]
 use std::sync::mpsc::{self, Receiver};
+#[cfg(windows)]
 use std::sync::{Arc, RwLock};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use tray::{CoreCommand, TrayController};
+#[cfg(windows)]
 use wallper_shared::catalog::{
     DiscoveredWallpaper, PauseMode, PresetsStore, scan_all_wallpapers, to_catalog_entries,
 };
+#[cfg(windows)]
 use wallper_shared::ipc::WsBroadcast;
+#[cfg(windows)]
 use wallper_shared::manifest::{ParamValue, WallpaperType};
+#[cfg(windows)]
 use wallper_shared::paths::resolve_wallpapers_dir;
+#[cfg(windows)]
 use web_host::WebHostManager;
+#[cfg(windows)]
 use win32_host::{DesktopHostWindow, acquire_single_instance, enable_dpi_awareness};
+#[cfg(windows)]
 use window_tracker::WindowTracker;
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_QUIT,
 };
 
+#[cfg(target_os = "macos")]
+fn main() {
+    macos_main::run();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn main() {
+    eprintln!("wallper-core is currently supported on Windows and macOS.");
+    std::process::exit(1);
+}
+
+#[cfg(windows)]
 struct CliOptions {
     apply_id: Option<String>,
     stop: bool,
@@ -53,6 +135,7 @@ struct CliOptions {
     headless_seconds: Option<f32>,
 }
 
+#[cfg(windows)]
 struct LoopControls {
     target_fps: f32,
     always_active: bool,
@@ -60,6 +143,7 @@ struct LoopControls {
     immediate_redraw: bool,
 }
 
+#[cfg(windows)]
 fn parse_cli() -> CliOptions {
     let mut args = std::env::args().skip(1);
     let mut opts = CliOptions {
@@ -85,6 +169,7 @@ fn parse_cli() -> CliOptions {
     opts
 }
 
+#[cfg(windows)]
 fn main() {
     enable_dpi_awareness();
     let cli = parse_cli();
@@ -125,6 +210,7 @@ fn log_diag(msg: &str) {
     eprintln!("[wallper-core] {msg}");
 }
 
+#[cfg(windows)]
 fn run_daemon(cli: CliOptions) -> Result<(), String> {
     let _ = std::fs::remove_file(wallper_shared::paths::local_data_dir().join("core.log"));
     let wallpapers_dir = resolve_wallpapers_dir();
@@ -500,6 +586,7 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn pump_win32_messages() -> bool {
     unsafe {
         let mut msg: MSG = core::mem::zeroed();
@@ -514,6 +601,7 @@ fn pump_win32_messages() -> bool {
     false
 }
 
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn drain_commands(
     rx: &Receiver<CoreCommand>,
@@ -710,6 +798,7 @@ fn drain_commands(
     false
 }
 
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn activate_wallpaper(
     id: &str,
@@ -791,6 +880,7 @@ fn activate_wallpaper(
     }
 }
 
+#[cfg(windows)]
 fn sync_web_streams(
     audio_service: &mut Option<AudioCaptureService>,
     media_service: &mut Option<MediaSessionService>,
@@ -848,6 +938,7 @@ fn sync_web_streams(
     }
 }
 
+#[cfg(windows)]
 fn apply_wallpaper_params(
     id: &str,
     updates: BTreeMap<String, ParamValue>,
@@ -887,6 +978,7 @@ fn apply_wallpaper_params(
     Ok("Parameters updated".to_string())
 }
 
+#[cfg(windows)]
 fn refresh_catalog(snapshot: &Arc<RwLock<SharedSnapshot>>, ipc: &IpcServer) {
     let mut snap = snapshot.write().unwrap();
     let dir = snap.wallpapers_dir.clone();
@@ -897,6 +989,7 @@ fn refresh_catalog(snapshot: &Arc<RwLock<SharedSnapshot>>, ipc: &IpcServer) {
     ipc.broadcast(&WsBroadcast::StateChanged(ipc.build_state_file()));
 }
 
+#[cfg(windows)]
 fn handle_hot_reload(
     paths: &[PathBuf],
     snapshot: &Arc<RwLock<SharedSnapshot>>,
@@ -941,6 +1034,7 @@ fn handle_hot_reload(
     }
 }
 
+#[cfg(windows)]
 fn active_glass_params(snap: &SharedSnapshot) -> (f32, bool, bool, f32) {
     let Some(active_id) = snap.active_id.as_deref() else {
         return (0.0, false, false, 0.0);
@@ -971,6 +1065,7 @@ fn active_glass_params(snap: &SharedSnapshot) -> (f32, bool, bool, f32) {
     (precip, interact, pooling, pool_amount)
 }
 
+#[cfg(windows)]
 fn launch_wallper_ui(select_id: Option<&str>) {
     let Ok(exe) = std::env::current_exe() else {
         return;

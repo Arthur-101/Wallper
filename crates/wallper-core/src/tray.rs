@@ -1,17 +1,25 @@
+#[cfg(windows)]
 use crate::auto_pause::{WTS_SESSION_LOCK, WTS_SESSION_UNLOCK};
+#[cfg(windows)]
 use crate::win32_host::to_wide;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::ptr::{null, null_mut};
+#[cfg(windows)]
 use std::sync::OnceLock;
 use std::sync::mpsc::Sender;
 use wallper_shared::catalog::PauseMode;
 use wallper_shared::manifest::ParamValue;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, GetCursorPos, MF_SEPARATOR, MF_STRING, PostMessageW, PostQuitMessage,
@@ -21,16 +29,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
+#[cfg(windows)]
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
+#[cfg(windows)]
 pub const WM_APP_WAKE: u32 = WM_APP + 2;
 
+#[cfg(windows)]
 const CMD_OPEN_UI: usize = 1001;
+#[cfg(windows)]
 const CMD_TOGGLE_PAUSE: usize = 1002;
+#[cfg(windows)]
 const CMD_STOP_WALLPAPER: usize = 1003;
+#[cfg(windows)]
 const CMD_QUIT: usize = 1004;
 
+#[cfg(windows)]
 const PBT_APMSUSPEND: usize = 0x0004;
+#[cfg(windows)]
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+#[cfg(windows)]
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
 
 #[derive(Debug)]
@@ -70,7 +87,14 @@ pub enum CoreCommand {
     Quit,
 }
 
-static CONTROLLER_TX: OnceLock<Sender<CoreCommand>> = OnceLock::new();
+#[cfg(windows)]
+pub use win32_tray::TrayController;
+
+#[cfg(windows)]
+mod win32_tray {
+    use super::*;
+
+    static CONTROLLER_TX: OnceLock<Sender<CoreCommand>> = OnceLock::new();
 static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
 static TRAY_ICON_HANDLE: OnceLock<isize> = OnceLock::new();
 static PAUSED_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -346,4 +370,5 @@ unsafe fn show_context_menu(hwnd: HWND) {
         let _ = PostMessageW(hwnd, WM_NULL, 0, 0);
         let _ = DestroyMenu(menu);
     }
+}
 }

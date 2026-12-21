@@ -1,4 +1,6 @@
+#[cfg(windows)]
 use std::collections::HashSet;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::CloseHandle,
     System::{
@@ -13,11 +15,14 @@ use windows::Win32::{
         Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows_sys::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     PROCESS_MEMORY_COUNTERS_EX2,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 #[derive(Debug, Clone, Copy)]
@@ -27,6 +32,7 @@ pub struct ProcessMemorySnapshot {
     pub private_bytes_mb: f64,
 }
 
+#[cfg(windows)]
 pub fn query_process_memory() -> ProcessMemorySnapshot {
     unsafe {
         let proc: HANDLE = GetCurrentProcess();
@@ -57,6 +63,7 @@ pub fn query_process_memory() -> ProcessMemorySnapshot {
 
 /// Sums `wallper-core` memory together with `wallper-web-host.exe` + descendant `msedgewebview2.exe`
 /// processes when a web wallpaper host is active.
+#[cfg(windows)]
 pub fn query_process_tree_memory(extra_root_pid: Option<u32>) -> ProcessMemorySnapshot {
     let base = query_process_memory();
     let Some(web_pid) = extra_root_pid else {
@@ -128,9 +135,69 @@ pub fn query_process_tree_memory(extra_root_pid: Option<u32>) -> ProcessMemorySn
 }
 
 /// Hints Windows to trim idle pages from the working set when paused.
+#[cfg(windows)]
 pub fn trim_working_set() {
     unsafe {
         let proc: HANDLE = GetCurrentProcess();
         let _ = K32EmptyWorkingSet(proc);
     }
 }
+
+#[cfg(target_os = "macos")]
+pub fn query_process_memory() -> ProcessMemorySnapshot {
+    use crate::macos_objc::{
+        MACH_TASK_BASIC_INFO, MACH_TASK_BASIC_INFO_COUNT, MachTaskBasicInfo, mach_task_self,
+        task_info,
+    };
+    let mut info = MachTaskBasicInfo::default();
+    let mut count = MACH_TASK_BASIC_INFO_COUNT;
+    let kr = unsafe {
+        task_info(
+            mach_task_self(),
+            MACH_TASK_BASIC_INFO,
+            (&mut info as *mut MachTaskBasicInfo).cast(),
+            &mut count,
+        )
+    };
+    if kr == 0 {
+        let mb = (info.resident_size as f64 / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+        ProcessMemorySnapshot {
+            working_set_mb: mb,
+            private_working_set_mb: mb,
+            private_bytes_mb: mb,
+        }
+    } else {
+        ProcessMemorySnapshot {
+            working_set_mb: 0.0,
+            private_working_set_mb: 0.0,
+            private_bytes_mb: 0.0,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn query_process_tree_memory(_extra_root_pid: Option<u32>) -> ProcessMemorySnapshot {
+    query_process_memory()
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub fn trim_working_set() {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn query_process_memory() -> ProcessMemorySnapshot {
+    ProcessMemorySnapshot {
+        working_set_mb: 0.0,
+        private_working_set_mb: 0.0,
+        private_bytes_mb: 0.0,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn query_process_tree_memory(_extra_root_pid: Option<u32>) -> ProcessMemorySnapshot {
+    query_process_memory()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[allow(dead_code)]
+pub fn trim_working_set() {}

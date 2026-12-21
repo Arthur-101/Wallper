@@ -1,6 +1,9 @@
 use crate::desktop_input::{DesktopPointerState, MAX_TRAIL_POINTS};
 use crate::scene3d::{Scene3dRenderer, ScenePointer};
+#[cfg(windows)]
 use crate::win32_host::DesktopHostWindow;
+#[cfg(target_os = "macos")]
+use crate::macos_host::DesktopHostWindow;
 use crate::window_tracker::{MAX_TRACKED_WINDOWS, TrackedWindow};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -35,7 +38,11 @@ fn local_time_hours() -> f32 {
         }
         st.wHour as f32 + st.wMinute as f32 / 60.0 + st.wSecond as f32 / 3600.0
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_objc::local_time_hours()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         12.0
     }
@@ -179,22 +186,33 @@ pub struct NativeRenderer {
 
 impl NativeRenderer {
     pub fn new(host: &DesktopHostWindow, prefer_vulkan: bool) -> Result<Self, String> {
-        let width = host.metrics.bounds.width.max(1);
-        let height = host.metrics.bounds.height.max(1);
+        #[cfg(target_os = "macos")]
+        let (width, height) = host.drawable_size();
+        #[cfg(not(target_os = "macos"))]
+        let (width, height) = (host.metrics.bounds.width.max(1), host.metrics.bounds.height.max(1));
 
-        let (primary, fallback) = if prefer_vulkan {
-            (wgpu::Backends::VULKAN, wgpu::Backends::DX12)
-        } else {
-            (wgpu::Backends::DX12, wgpu::Backends::VULKAN)
+        #[cfg(target_os = "macos")]
+        let (surface, adapter) = {
+            let _ = prefer_vulkan;
+            crate::log_diag("renderer: creating wgpu Instance (METAL)");
+            Self::create_surface_and_adapter(host, wgpu::Backends::METAL)?
         };
-        crate::log_diag(&format!("renderer: creating wgpu Instance ({primary:?} preferred)"));
-        let (surface, adapter) = Self::create_surface_and_adapter(host, primary)
-            .or_else(|_| {
-                crate::log_diag(&format!(
-                    "renderer: {primary:?} unavailable, falling back to {fallback:?}"
-                ));
-                Self::create_surface_and_adapter(host, fallback)
-            })?;
+        #[cfg(not(target_os = "macos"))]
+        let (surface, adapter) = {
+            let (primary, fallback) = if prefer_vulkan {
+                (wgpu::Backends::VULKAN, wgpu::Backends::DX12)
+            } else {
+                (wgpu::Backends::DX12, wgpu::Backends::VULKAN)
+            };
+            crate::log_diag(&format!("renderer: creating wgpu Instance ({primary:?} preferred)"));
+            Self::create_surface_and_adapter(host, primary)
+                .or_else(|_| {
+                    crate::log_diag(&format!(
+                        "renderer: {primary:?} unavailable, falling back to {fallback:?}"
+                    ));
+                    Self::create_surface_and_adapter(host, fallback)
+                })?
+        };
 
         let info = adapter.get_info();
         crate::log_diag(&format!(

@@ -73,6 +73,12 @@ pub fn resolve_wallpapers_dir() -> PathBuf {
 
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
+        #[cfg(target_os = "macos")]
+        if let Some(macos_dir) = exe.parent() {
+            if let Some(contents_dir) = macos_dir.parent() {
+                candidates.push(contents_dir.join("Resources").join("wallpapers"));
+            }
+        }
         let mut cursor = exe.parent().map(Path::to_path_buf);
         for _ in 0..5 {
             if let Some(dir) = cursor {
