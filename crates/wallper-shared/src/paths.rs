@@ -34,6 +34,16 @@ pub fn presets_file_path() -> PathBuf {
     local_data_dir().join("presets.json")
 }
 
+/// Directory where optional downloaded wallpaper packs are extracted.
+pub fn downloaded_wallpapers_dir() -> PathBuf {
+    local_data_dir().join("wallpapers")
+}
+
+/// Cache directory for remote Discover preview thumbnails.
+pub fn preview_cache_dir() -> PathBuf {
+    local_data_dir().join("cache").join("previews")
+}
+
 /// Resolves the active wallpapers directory relative to the running binary or workspace.
 pub fn resolve_wallpapers_dir() -> PathBuf {
     if let Ok(explicit) = std::env::var("WALLPER_WALLPAPERS_DIR") {

@@ -2,6 +2,7 @@
 
 mod autostart;
 mod client;
+mod discover;
 mod scaffold;
 mod style;
 mod updater;
@@ -16,7 +17,7 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Fill, Font, Subscription, Task, time};
 use scaffold::create_starter_wallpaper;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -53,6 +54,7 @@ const FONT_MONO: Font = Font::with_name("Geist Mono");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Wallpapers,
+    Discover,
     Customize,
     Settings,
 }
@@ -72,6 +74,14 @@ enum Message {
     SelectTab(NavTab),
     SearchChanged(String),
     FilterChanged(LibraryFilter),
+    DiscoverSearchChanged(String),
+    DiscoverFilterChanged(LibraryFilter),
+    DiscoverRefresh,
+    DiscoverLoaded(Result<(Vec<discover::RemoteWallpaper>, HashMap<String, PathBuf>), String>),
+    DownloadPack(discover::RemoteWallpaper),
+    PackDownloaded(String, Result<PathBuf, String>),
+    DeletePack(String),
+    PackDeleted(String, Result<(), String>),
     SelectWallpaper(String),
     OpenCustomize(String),
     ApplyClicked(String),
@@ -115,6 +125,14 @@ struct WallperUi {
     selected_id: Option<String>,
     search_query: String,
     library_filter: LibraryFilter,
+    discover_search: String,
+    discover_filter: LibraryFilter,
+    discover_items: Vec<discover::RemoteWallpaper>,
+    discover_previews: HashMap<String, PathBuf>,
+    discover_loading: bool,
+    discover_loaded_once: bool,
+    discover_error: Option<String>,
+    downloading_ids: HashSet<String>,
     editing_params: BTreeMap<String, ParamValue>,
     edit_generation: u64,
     last_user_edit: Instant,
@@ -272,6 +290,14 @@ fn boot() -> (WallperUi, Task<Message>) {
         selected_id,
         search_query: String::new(),
         library_filter: LibraryFilter::All,
+        discover_search: String::new(),
+        discover_filter: LibraryFilter::All,
+        discover_items: Vec::new(),
+        discover_previews: HashMap::new(),
+        discover_loading: false,
+        discover_loaded_once: false,
+        discover_error: None,
+        downloading_ids: HashSet::new(),
         editing_params,
         edit_generation: 0,
         last_user_edit: Instant::now() - Duration::from_secs(10),
@@ -402,6 +428,18 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
         Message::SelectTab(tab) => {
             state.tab = tab;
             trim_working_set();
+            if tab == NavTab::Discover && !state.discover_loaded_once && !state.discover_loading {
+                state.discover_loading = true;
+                state.discover_error = None;
+                return Task::perform(
+                    run_blocking(|| {
+                        let list = discover::fetch_remote_catalog()?;
+                        let previews = discover::cache_previews(&list);
+                        Ok((list, previews))
+                    }),
+                    Message::DiscoverLoaded,
+                );
+            }
             Task::none()
         }
         Message::SearchChanged(q) => {
@@ -410,6 +448,119 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
         }
         Message::FilterChanged(filter) => {
             state.library_filter = filter;
+            Task::none()
+        }
+        Message::DiscoverSearchChanged(q) => {
+            state.discover_search = q;
+            Task::none()
+        }
+        Message::DiscoverFilterChanged(filter) => {
+            state.discover_filter = filter;
+            Task::none()
+        }
+        Message::DiscoverRefresh => {
+            state.discover_loading = true;
+            state.discover_error = None;
+            state.status_banner = "Refreshing Discover catalog...".to_string();
+            state.status_is_error = false;
+            Task::perform(
+                run_blocking(|| {
+                    let list = discover::fetch_remote_catalog()?;
+                    let previews = discover::cache_previews(&list);
+                    Ok((list, previews))
+                }),
+                Message::DiscoverLoaded,
+            )
+        }
+        Message::DiscoverLoaded(res) => {
+            state.discover_loading = false;
+            state.discover_loaded_once = true;
+            match res {
+                Ok((list, previews)) => {
+                    let count = list.len();
+                    state.discover_items = list;
+                    state.discover_previews = previews;
+                    state.discover_error = None;
+                    state.status_banner = format!("Loaded {count} wallpapers from wallper-packs");
+                    state.status_is_error = false;
+                }
+                Err(err) => {
+                    state.discover_error = Some(err.clone());
+                    state.status_banner = err;
+                    state.status_is_error = true;
+                }
+            }
+            Task::none()
+        }
+        Message::DownloadPack(item) => {
+            let id = item.id.clone();
+            let name = item.name.clone();
+            state.downloading_ids.insert(id.clone());
+            state.status_banner = format!("Downloading '{name}'...");
+            state.status_is_error = false;
+            Task::perform(
+                run_blocking(move || discover::install_pack(&item)),
+                move |res| Message::PackDownloaded(id, res),
+            )
+        }
+        Message::PackDownloaded(id, res) => {
+            state.downloading_ids.remove(&id);
+            match res {
+                Ok(_) => {
+                    state.status_banner = format!("Installed '{id}' — now in Library");
+                    state.status_is_error = false;
+                    return Task::perform(
+                        run_blocking(|| {
+                            let _ = reload_catalog();
+                            fetch_snapshot()
+                        }),
+                        Message::SnapshotLoaded,
+                    );
+                }
+                Err(err) => {
+                    state.status_banner = err;
+                    state.status_is_error = true;
+                }
+            }
+            Task::none()
+        }
+        Message::DeletePack(id) => {
+            let is_active = state
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.catalog.active_id.as_deref())
+                == Some(id.as_str());
+            let id_copy = id.clone();
+            state.status_banner = format!("Removing '{id}'...");
+            state.status_is_error = false;
+            Task::perform(
+                run_blocking(move || {
+                    if is_active {
+                        let _ = stop_wallpaper();
+                    }
+                    discover::delete_pack(&id_copy)
+                }),
+                move |res| Message::PackDeleted(id, res),
+            )
+        }
+        Message::PackDeleted(id, res) => {
+            match res {
+                Ok(()) => {
+                    state.status_banner = format!("Removed downloaded pack '{id}'");
+                    state.status_is_error = false;
+                    return Task::perform(
+                        run_blocking(|| {
+                            let _ = reload_catalog();
+                            fetch_snapshot()
+                        }),
+                        Message::SnapshotLoaded,
+                    );
+                }
+                Err(err) => {
+                    state.status_banner = err;
+                    state.status_is_error = true;
+                }
+            }
             Task::none()
         }
         Message::SelectWallpaper(id) => {
@@ -856,6 +1007,7 @@ fn view(state: &WallperUi) -> Element<'_, Message> {
     let sidebar = view_sidebar(state);
     let body = match state.tab {
         NavTab::Wallpapers => view_wallpapers_tab(state),
+        NavTab::Discover => view_discover_tab(state),
         NavTab::Customize => view_customize_tab(state),
         NavTab::Settings => view_settings_tab(state),
     };
@@ -1079,6 +1231,7 @@ fn view_sidebar(state: &WallperUi) -> Element<'_, Message> {
                 .color(style::TEXT_MUTED),
             Space::new().height(4),
             library_nav,
+            nav_item("Discover", NavTab::Discover, None),
             nav_item("Customize", NavTab::Customize, None),
             Space::new().height(Fill),
             engine_dock,
@@ -1540,6 +1693,8 @@ fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Mess
     .on_press(Message::SelectWallpaper(id_sel))
     .width(Fill);
 
+    let is_downloaded = discover::is_downloaded_pack(&entry.manifest.id);
+
     container(
         column![
             select_btn,
@@ -1551,10 +1706,17 @@ fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Mess
                     .style(style::ghost_button)
                     .on_press(Message::OpenCustomize(id_edit)),
                 Space::new().width(Fill),
-                button(text("Folder").size(11.5))
-                    .padding([6, 10])
-                    .style(style::ghost_button)
-                    .on_press(Message::OpenFolder(PathBuf::from(&entry.dir_path))),
+                if is_downloaded {
+                    button(text("Delete").size(11.5))
+                        .padding([6, 10])
+                        .style(style::danger_button)
+                        .on_press(Message::DeletePack(entry.manifest.id.clone()))
+                } else {
+                    button(text("Folder").size(11.5))
+                        .padding([6, 10])
+                        .style(style::ghost_button)
+                        .on_press(Message::OpenFolder(PathBuf::from(&entry.dir_path)))
+                },
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -1564,6 +1726,378 @@ fn view_wallpaper_card(entry: &CatalogEntry, selected: bool) -> Element<'_, Mess
     .padding(12)
     .width(Fill)
     .style(style::gallery_card(selected, entry.is_current))
+    .into()
+}
+
+fn discover_filter_segment(
+    label: &'static str,
+    target: LibraryFilter,
+    active: LibraryFilter,
+) -> Element<'static, Message> {
+    button(text(label).size(11.5).font(FONT_MEDIUM))
+        .padding([5, 12])
+        .style(style::segmented_item(target == active))
+        .on_press(Message::DiscoverFilterChanged(target))
+        .into()
+}
+
+fn view_discover_tab(state: &WallperUi) -> Element<'_, Message> {
+    let header = row![
+        column![
+            text("Discover")
+                .size(26)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_PRIMARY),
+            text("Browse & download wallpaper packs from wallper-packs")
+                .size(12.5)
+                .color(style::TEXT_MUTED),
+        ]
+        .spacing(3),
+        Space::new().width(Fill),
+        button(
+            text(if state.discover_loading {
+                "Refreshing..."
+            } else {
+                "Refresh"
+            })
+            .size(12)
+            .font(FONT_MEDIUM),
+        )
+        .padding([8, 14])
+        .style(style::secondary_button)
+        .on_press(Message::DiscoverRefresh),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let filter_bar = row![
+        text_input("Search available wallpapers...", &state.discover_search)
+            .on_input(Message::DiscoverSearchChanged)
+            .padding([7, 12])
+            .size(12.5)
+            .width(260)
+            .style(style::studio_input),
+        Space::new().width(Fill),
+        container(
+            row![
+                discover_filter_segment("All", LibraryFilter::All, state.discover_filter),
+                discover_filter_segment("Shaders", LibraryFilter::Native, state.discover_filter),
+                discover_filter_segment("Web", LibraryFilter::Web, state.discover_filter),
+            ]
+            .spacing(2)
+            .padding(3),
+        )
+        .style(style::segmented_track),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let mut content = column![header, filter_bar].spacing(16);
+
+    if state.discover_loading && state.discover_items.is_empty() {
+        content = content.push(
+            container(
+                text("Fetching wallpaper catalog from GitHub...")
+                    .size(13)
+                    .color(style::TEXT_SECONDARY),
+            )
+            .padding(32)
+            .width(Fill)
+            .center_x(Fill)
+            .style(style::sheet_surface),
+        );
+        return content.height(Fill).into();
+    }
+
+    if let Some(err) = &state.discover_error {
+        if state.discover_items.is_empty() {
+            content = content.push(
+                container(
+                    column![
+                        text(err.clone()).size(13).color(style::DANGER),
+                        button(text("Try Again").size(12).font(FONT_MEDIUM))
+                            .padding([7, 14])
+                            .style(style::secondary_button)
+                            .on_press(Message::DiscoverRefresh),
+                    ]
+                    .spacing(12)
+                    .align_x(Alignment::Center),
+                )
+                .padding(32)
+                .width(Fill)
+                .center_x(Fill)
+                .style(style::sheet_surface),
+            );
+            return content.height(Fill).into();
+        }
+    }
+
+    let query = state.discover_search.trim().to_lowercase();
+    let filtered: Vec<&discover::RemoteWallpaper> = state
+        .discover_items
+        .iter()
+        .filter(|entry| match state.discover_filter {
+            LibraryFilter::All => true,
+            LibraryFilter::Native => entry.wallpaper_type != WallpaperType::Web,
+            LibraryFilter::Web => entry.wallpaper_type == WallpaperType::Web,
+        })
+        .filter(|entry| {
+            if query.is_empty() {
+                return true;
+            }
+            entry.name.to_lowercase().contains(&query)
+                || entry.description.to_lowercase().contains(&query)
+                || entry.author.to_lowercase().contains(&query)
+                || entry.id.to_lowercase().contains(&query)
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        let msg = if state.discover_items.is_empty() {
+            "No wallpapers available in the catalog yet."
+        } else {
+            "No wallpapers match your search."
+        };
+        content = content.push(
+            container(text(msg).size(13).color(style::TEXT_SECONDARY))
+                .padding(32)
+                .width(Fill)
+                .center_x(Fill)
+                .style(style::sheet_surface),
+        );
+        return content.height(Fill).into();
+    }
+
+    let local_entries = state
+        .snapshot
+        .as_ref()
+        .map(|s| &s.catalog.items[..])
+        .unwrap_or(&[]);
+
+    let mut grid = column![].spacing(14);
+    for chunk in filtered.chunks(2) {
+        let mut r = row![].spacing(14);
+        for item in chunk {
+            r = r.push(view_discover_card(state, item, local_entries));
+        }
+        if chunk.len() == 1 {
+            r = r.push(Space::new().width(Fill));
+        }
+        grid = grid.push(r);
+    }
+
+    let body = column![
+        row![
+            text("CATALOG")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(style::TEXT_MUTED),
+            Space::new().width(Fill),
+            text(format!("{} shown", filtered.len()))
+                .size(11)
+                .font(FONT_MONO)
+                .color(style::TEXT_MUTED),
+        ]
+        .align_y(Alignment::Center),
+        grid,
+    ]
+    .spacing(10);
+
+    content = content.push(
+        scrollable(container(body).padding(SCROLL_PAD))
+            .height(Fill)
+            .style(style::studio_scrollable),
+    );
+    content.height(Fill).into()
+}
+
+fn view_discover_card<'a>(
+    state: &'a WallperUi,
+    item: &'a discover::RemoteWallpaper,
+    local_entries: &'a [CatalogEntry],
+) -> Element<'a, Message> {
+    let local = local_entries.iter().find(|e| e.manifest.id == item.id);
+    let is_downloaded = discover::is_downloaded_pack(&item.id);
+    let is_installed = local.is_some();
+    let is_downloading = state.downloading_ids.contains(&item.id);
+    let has_update = local
+        .map(|e| discover::is_newer_version(&item.version, &e.manifest.version))
+        .unwrap_or(false);
+
+    let preview_path = state
+        .discover_previews
+        .get(&item.id)
+        .filter(|p| p.is_file())
+        .cloned()
+        .or_else(|| {
+            local
+                .map(|e| PathBuf::from(&e.preview_path))
+                .filter(|p| p.is_file())
+        });
+
+    let preview: Element<'a, Message> = if let Some(path) = preview_path {
+        image(image::Handle::from_path(path))
+            .width(Fill)
+            .height(168)
+            .content_fit(ContentFit::Cover)
+            .border_radius(10)
+            .into()
+    } else {
+        container(text("Preview unavailable").size(12).color(style::TEXT_MUTED))
+            .width(Fill)
+            .height(168)
+            .center_x(Fill)
+            .center_y(168)
+            .style(style::inset_surface)
+            .into()
+    };
+
+    let status_chip: Element<'a, Message> = if has_update {
+        container(
+            text(format!("Update v{}", item.version))
+                .size(10.5)
+                .font(FONT_MEDIUM)
+                .color(style::AMBER),
+        )
+        .padding([3, 8])
+        .style(style::pill_badge(
+            style::AMBER_SOFT,
+            style::AMBER,
+            iced::Color::from_rgba(0.898, 0.663, 0.298, 0.30),
+        ))
+        .into()
+    } else if is_downloaded {
+        container(
+            row![
+                container(Space::new().width(6).height(6)).style(style::dot_badge(style::LIVE)),
+                text("Installed")
+                    .size(10.5)
+                    .font(FONT_MEDIUM)
+                    .color(style::LIVE),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 8])
+        .style(style::pill_badge(
+            style::LIVE_SOFT,
+            style::LIVE,
+            iced::Color::from_rgba(0.243, 0.769, 0.561, 0.25),
+        ))
+        .into()
+    } else if is_installed && item.bundled {
+        container(
+            text("Bundled")
+                .size(10.5)
+                .font(FONT_MEDIUM)
+                .color(style::TEXT_SECONDARY),
+        )
+        .padding([3, 8])
+        .style(style::pill_badge(
+            style::BG_INSET,
+            style::TEXT_SECONDARY,
+            style::BORDER_HAIRLINE,
+        ))
+        .into()
+    } else {
+        text(discover::format_bytes(item.size))
+            .size(10.5)
+            .font(FONT_MONO)
+            .color(style::TEXT_MUTED)
+            .into()
+    };
+
+    let primary_btn: Element<'a, Message> = if is_downloading {
+        button(text("Downloading...").size(12).font(FONT_MEDIUM))
+            .padding([6, 14])
+            .style(style::secondary_button)
+            .into()
+    } else if has_update || !is_installed {
+        button(
+            text(if has_update {
+                "Update".to_string()
+            } else {
+                format!("Download · {}", discover::format_bytes(item.size))
+            })
+            .size(12)
+            .font(FONT_MEDIUM),
+        )
+        .padding([6, 14])
+        .style(style::primary_button)
+        .on_press(Message::DownloadPack(item.clone()))
+        .into()
+    } else {
+        button(text("Apply").size(12).font(FONT_MEDIUM))
+            .padding([6, 14])
+            .style(style::primary_button)
+            .on_press(Message::ApplyClicked(item.id.clone()))
+            .into()
+    };
+
+    let trailing_btn: Element<'a, Message> = if is_downloaded {
+        button(text("Delete").size(11.5))
+            .padding([6, 10])
+            .style(style::danger_button)
+            .on_press(Message::DeletePack(item.id.clone()))
+            .into()
+    } else if is_installed {
+        button(text("Customize").size(11.5))
+            .padding([6, 10])
+            .style(style::ghost_button)
+            .on_press(Message::OpenCustomize(item.id.clone()))
+            .into()
+    } else {
+        text(format!("v{}", item.version))
+            .size(10.5)
+            .font(FONT_MONO)
+            .color(style::TEXT_MUTED)
+            .into()
+    };
+
+    container(
+        column![
+            preview,
+            column![
+                row![
+                    text(&item.name)
+                        .size(15)
+                        .font(FONT_SEMIBOLD)
+                        .color(style::TEXT_PRIMARY),
+                    Space::new().width(Fill),
+                    status_chip,
+                ]
+                .align_y(Alignment::Center),
+                text(format!(
+                    "{}  ·  {}",
+                    type_label(item.wallpaper_type),
+                    if item.author.is_empty() {
+                        "Wallper"
+                    } else {
+                        item.author.as_str()
+                    }
+                ))
+                .size(10.5)
+                .font(FONT_MONO)
+                .color(style::TEXT_MUTED),
+                text(&item.description)
+                    .size(11.5)
+                    .color(style::TEXT_SECONDARY),
+            ]
+            .spacing(4),
+            style::h_divider(),
+            row![
+                primary_btn,
+                Space::new().width(Fill),
+                trailing_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10),
+    )
+    .padding(12)
+    .width(Fill)
+    .style(style::gallery_card(false, false))
     .into()
 }
 

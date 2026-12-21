@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::Duration;
-use wallper_shared::catalog::{PauseMode, PresetsStore, scan_wallpapers, to_catalog_entries};
+use wallper_shared::catalog::{PauseMode, PresetsStore, scan_all_wallpapers, to_catalog_entries};
 use wallper_shared::ipc::{
     ApiResponse, ApplyRequest, CatalogResponse, HealthResponse, ParamsRequest, RuntimeStateFile,
     SettingsRequest,
@@ -62,7 +62,7 @@ pub fn ensure_core_running() -> bool {
 
 pub fn offline_snapshot() -> DaemonSnapshot {
     let dir = resolve_wallpapers_dir();
-    let discovered = scan_wallpapers(&dir);
+    let discovered = scan_all_wallpapers(&dir);
     let presets = PresetsStore::load();
     let items = to_catalog_entries(&discovered, presets.last_active_id.as_deref(), &presets);
     DaemonSnapshot {

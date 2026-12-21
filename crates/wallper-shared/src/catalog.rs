@@ -2,7 +2,7 @@ use crate::ipc::CatalogEntry;
 use crate::manifest::{
     ParamValue, WallpaperManifest, load_manifest, merge_params,
 };
-use crate::paths::{presets_file_path, write_json_atomic};
+use crate::paths::{downloaded_wallpapers_dir, presets_file_path, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -102,6 +102,25 @@ pub fn scan_wallpapers(root: &Path) -> Vec<DiscoveredWallpaper> {
 
     discovered.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
     discovered
+}
+
+/// Scans both the primary bundled/user wallpapers folder and the downloaded
+/// packs directory (`%LOCALAPPDATA%\Wallper\wallpapers`). Downloaded packs with
+/// the same `id` win so pack updates override bundled copies seamlessly.
+pub fn scan_all_wallpapers(primary_root: &Path) -> Vec<DiscoveredWallpaper> {
+    let mut by_id: BTreeMap<String, DiscoveredWallpaper> = BTreeMap::new();
+    for item in scan_wallpapers(primary_root) {
+        by_id.insert(item.manifest.id.clone(), item);
+    }
+    let dl_root = downloaded_wallpapers_dir();
+    if dl_root.is_dir() && dl_root != primary_root {
+        for item in scan_wallpapers(&dl_root) {
+            by_id.insert(item.manifest.id.clone(), item);
+        }
+    }
+    let mut list: Vec<DiscoveredWallpaper> = by_id.into_values().collect();
+    list.sort_by(|a, b| a.manifest.name.cmp(&b.manifest.name));
+    list
 }
 
 pub fn to_catalog_entries(

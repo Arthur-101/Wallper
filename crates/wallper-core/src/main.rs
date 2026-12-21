@@ -32,7 +32,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tray::{CoreCommand, TrayController};
-use wallper_shared::catalog::{DiscoveredWallpaper, PauseMode, PresetsStore, scan_wallpapers, to_catalog_entries};
+use wallper_shared::catalog::{
+    DiscoveredWallpaper, PauseMode, PresetsStore, scan_all_wallpapers, to_catalog_entries,
+};
 use wallper_shared::ipc::WsBroadcast;
 use wallper_shared::manifest::{ParamValue, WallpaperType};
 use wallper_shared::paths::resolve_wallpapers_dir;
@@ -126,7 +128,7 @@ fn log_diag(msg: &str) {
 fn run_daemon(cli: CliOptions) -> Result<(), String> {
     let _ = std::fs::remove_file(wallper_shared::paths::local_data_dir().join("core.log"));
     let wallpapers_dir = resolve_wallpapers_dir();
-    let catalog = scan_wallpapers(&wallpapers_dir);
+    let catalog = scan_all_wallpapers(&wallpapers_dir);
     let presets = PresetsStore::load();
     log_diag(&format!(
         "boot: wallpapers_dir={} count={}",
@@ -723,7 +725,7 @@ fn activate_wallpaper(
     let target = {
         let mut snap = snapshot.write().unwrap();
         let dir = snap.wallpapers_dir.clone();
-        snap.catalog = scan_wallpapers(&dir);
+        snap.catalog = scan_all_wallpapers(&dir);
         let found = snap
             .catalog
             .iter()
@@ -888,7 +890,7 @@ fn apply_wallpaper_params(
 fn refresh_catalog(snapshot: &Arc<RwLock<SharedSnapshot>>, ipc: &IpcServer) {
     let mut snap = snapshot.write().unwrap();
     let dir = snap.wallpapers_dir.clone();
-    snap.catalog = scan_wallpapers(&dir);
+    snap.catalog = scan_all_wallpapers(&dir);
     let _ = to_catalog_entries(&snap.catalog, snap.active_id.as_deref(), &snap.presets);
     drop(snap);
     ipc.write_discovery_files();
