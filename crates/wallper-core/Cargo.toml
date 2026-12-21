@@ -17,6 +17,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 wgpu = { version = "31.0", default-features = false, features = ["std", "wgsl"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 wgpu = { version = "31.0", default-features = false, features = ["std", "metal", "wgsl"] }
 
 [target.'cfg(windows)'.dependencies]
