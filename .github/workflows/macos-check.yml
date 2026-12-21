@@ -1,0 +1,41 @@
+name: macOS Build & Check
+
+on:
+  push:
+    branches: [feat/macos]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-macos-ui:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run shared & UI tests
+        run: cargo test -p wallper-shared -p wallper-ui
+
+      - name: Build wallper-ui (release, Apple Silicon)
+        run: cargo build --release -p wallper-ui
+
+      - name: Stage macOS preview bundle
+        run: |
+          mkdir -p dist/Wallper-UI-macos-arm64
+          cp target/release/wallper-ui dist/Wallper-UI-macos-arm64/
+          cp -R wallpapers dist/Wallper-UI-macos-arm64/
+          cp README.md LICENSE dist/Wallper-UI-macos-arm64/
+          tar -C dist -czf dist/Wallper-UI-macos-arm64.tar.gz Wallper-UI-macos-arm64
+
+      - name: Upload macOS UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Wallper-UI-macos-arm64
+          path: dist/Wallper-UI-macos-arm64.tar.gz

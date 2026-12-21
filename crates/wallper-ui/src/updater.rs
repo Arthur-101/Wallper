@@ -114,7 +114,18 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
 
     let installer = release.assets.iter().find(|a| {
         let lower = a.name.to_lowercase();
-        lower.ends_with(".exe") && lower.contains("setup")
+        #[cfg(windows)]
+        {
+            lower.ends_with(".exe") && lower.contains("setup")
+        }
+        #[cfg(target_os = "macos")]
+        {
+            lower.ends_with(".dmg")
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            lower.ends_with(".appimage") || lower.ends_with(".tar.gz")
+        }
     });
 
     let notes = release
@@ -209,12 +220,23 @@ pub fn download_installer(info: &UpdateInfo) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// Launches the downloaded NSIS installer so it can update and restart Wallper.
+/// Launches the downloaded installer (NSIS `.exe` on Windows, `.dmg` on macOS).
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
-    Command::new(installer_path)
-        .spawn()
-        .map_err(|e| format!("Could not launch installer: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(installer_path)
+            .spawn()
+            .map_err(|e| format!("Could not open disk image: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Command::new(installer_path)
+            .spawn()
+            .map_err(|e| format!("Could not launch installer: {e}"))?;
+        Ok(())
+    }
 }
 
 /// Opens the release page in the user's default browser as a fallback.
@@ -226,7 +248,11 @@ pub fn open_release_page(url: &str) {
         cmd.creation_flags(CREATE_NO_WINDOW);
         let _ = cmd.spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = url;
     }

@@ -39,7 +39,10 @@ pub fn ensure_core_running() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    #[cfg(windows)]
     let core_exe = exe.with_file_name("wallper-core.exe");
+    #[cfg(not(windows))]
+    let core_exe = exe.with_file_name("wallper-core");
     if !core_exe.is_file() {
         return false;
     }
@@ -49,6 +52,10 @@ pub fn ensure_core_running() -> bool {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new(core_exe).creation_flags(CREATE_NO_WINDOW).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new(core_exe).spawn();
     }
 
     for _ in 0..20 {

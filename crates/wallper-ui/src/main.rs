@@ -939,7 +939,12 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::OpenFolder(path) => {
+            #[cfg(windows)]
             let _ = Command::new("explorer").arg(path).spawn();
+            #[cfg(target_os = "macos")]
+            let _ = Command::new("open").arg(path).spawn();
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let _ = Command::new("xdg-open").arg(path).spawn();
             Task::none()
         }
     }

@@ -145,7 +145,77 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::fs;
+    use std::path::PathBuf;
+
+    const PLIST_NAME: &str = "com.arthur101.wallper.plist";
+
+    fn plist_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("LaunchAgents")
+                .join(PLIST_NAME),
+        )
+    }
+
+    fn target_exe() -> Result<PathBuf, String> {
+        let current = std::env::current_exe()
+            .map_err(|err| format!("Failed to resolve executable path: {err}"))?;
+        if let Some(dir) = current.parent() {
+            let core = dir.join("wallper-core");
+            if core.is_file() {
+                return Ok(core);
+            }
+        }
+        Ok(current)
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        plist_path().map(|p| p.is_file()).unwrap_or(false)
+    }
+
+    pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+        let path = plist_path().ok_or_else(|| "Could not resolve HOME directory.".to_string())?;
+        if !enabled {
+            if path.is_file() {
+                fs::remove_file(&path)
+                    .map_err(|err| format!("Failed to remove LaunchAgent: {err}"))?;
+            }
+            return Ok(());
+        }
+        let exe = target_exe()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("Failed to create LaunchAgents directory: {err}"))?;
+        }
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.arthur101.wallper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#,
+            exe.display()
+        );
+        fs::write(&path, plist).map_err(|err| format!("Failed to write LaunchAgent: {err}"))?;
+        Ok(())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn is_autostart_enabled() -> bool {
         false

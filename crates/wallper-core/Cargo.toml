@@ -16,6 +16,9 @@ tiny_http = "0.12"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 wgpu = { version = "31.0", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31.0", default-features = false, features = ["std", "metal", "wgsl"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

@@ -262,6 +262,7 @@ pub fn cache_previews(items: &[RemoteWallpaper]) -> HashMap<String, PathBuf> {
     map
 }
 
+#[cfg(windows)]
 fn sha256_file(path: &Path) -> Result<String, String> {
     let output = hidden_cmd("certutil")
         .args(["-hashfile", &path.to_string_lossy(), "SHA256"])
@@ -277,6 +278,29 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         .lines()
         .nth(1)
         .map(|l| l.replace(' ', "").trim().to_lowercase())
+        .unwrap_or_default();
+    if hash.len() != 64 {
+        return Err("Could not parse SHA-256 digest.".to_string());
+    }
+    Ok(hash)
+}
+
+#[cfg(not(windows))]
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let output = hidden_cmd("shasum")
+        .args(["-a", "256", &path.to_string_lossy()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not hash download: {e}"))?;
+    if !output.status.success() {
+        return Err("SHA-256 verification command failed.".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hash = text
+        .split_whitespace()
+        .next()
+        .map(|s| s.trim().to_lowercase())
         .unwrap_or_default();
     if hash.len() != 64 {
         return Err("Could not parse SHA-256 digest.".to_string());

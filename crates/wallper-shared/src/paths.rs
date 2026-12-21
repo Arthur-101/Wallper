@@ -4,8 +4,12 @@ use std::path::{Path, PathBuf};
 
 const APP_DIR_NAME: &str = "Wallper";
 
-/// Returns `%LOCALAPPDATA%\Wallper`, creating it if necessary.
+/// Returns the per-user application data directory:
+/// - Windows: `%LOCALAPPDATA%\Wallper`
+/// - macOS:   `~/Library/Application Support/Wallper`
+/// - Other:   `$XDG_DATA_HOME/Wallper` or `~/.local/share/Wallper`
 pub fn local_data_dir() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| {
@@ -13,6 +17,20 @@ pub fn local_data_dir() -> PathBuf {
                 .map(|home| PathBuf::from(home).join("AppData").join("Local"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
+
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library").join("Application Support"))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+
     base.join(APP_DIR_NAME)
 }
 
