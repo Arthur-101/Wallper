@@ -77,7 +77,8 @@ enum Message {
     DiscoverSearchChanged(String),
     DiscoverFilterChanged(LibraryFilter),
     DiscoverRefresh,
-    DiscoverLoaded(Result<(Vec<discover::RemoteWallpaper>, HashMap<String, PathBuf>), String>),
+    DiscoverCatalogLoaded(Result<Vec<discover::RemoteWallpaper>, String>),
+    DiscoverPreviewsLoaded(HashMap<String, PathBuf>),
     DownloadPack(discover::RemoteWallpaper),
     PackDownloaded(String, Result<PathBuf, String>),
     DeletePack(String),
@@ -429,15 +430,15 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
             state.tab = tab;
             trim_working_set();
             if tab == NavTab::Discover && !state.discover_loaded_once && !state.discover_loading {
+                if let Some(cached) = discover::load_cached_catalog() {
+                    state.discover_previews = discover::load_cached_previews(&cached);
+                    state.discover_items = cached;
+                }
                 state.discover_loading = true;
                 state.discover_error = None;
                 return Task::perform(
-                    run_blocking(|| {
-                        let list = discover::fetch_remote_catalog()?;
-                        let previews = discover::cache_previews(&list);
-                        Ok((list, previews))
-                    }),
-                    Message::DiscoverLoaded,
+                    run_blocking(discover::fetch_remote_catalog),
+                    Message::DiscoverCatalogLoaded,
                 );
             }
             Task::none()
@@ -464,31 +465,38 @@ fn update(state: &mut WallperUi, message: Message) -> Task<Message> {
             state.status_banner = "Refreshing Discover catalog...".to_string();
             state.status_is_error = false;
             Task::perform(
-                run_blocking(|| {
-                    let list = discover::fetch_remote_catalog()?;
-                    let previews = discover::cache_previews(&list);
-                    Ok((list, previews))
-                }),
-                Message::DiscoverLoaded,
+                run_blocking(discover::fetch_remote_catalog),
+                Message::DiscoverCatalogLoaded,
             )
         }
-        Message::DiscoverLoaded(res) => {
+        Message::DiscoverCatalogLoaded(res) => {
             state.discover_loading = false;
             state.discover_loaded_once = true;
             match res {
-                Ok((list, previews)) => {
+                Ok(list) => {
                     let count = list.len();
-                    state.discover_items = list;
-                    state.discover_previews = previews;
+                    state.discover_previews = discover::load_cached_previews(&list);
+                    state.discover_items = list.clone();
                     state.discover_error = None;
                     state.status_banner = format!("Loaded {count} wallpapers from wallper-packs");
                     state.status_is_error = false;
+                    // Fetch any missing remote previews in the background so cards show immediately.
+                    return Task::perform(
+                        run_blocking(move || discover::cache_previews(&list)),
+                        Message::DiscoverPreviewsLoaded,
+                    );
                 }
                 Err(err) => {
                     state.discover_error = Some(err.clone());
                     state.status_banner = err;
                     state.status_is_error = true;
                 }
+            }
+            Task::none()
+        }
+        Message::DiscoverPreviewsLoaded(previews) => {
+            for (id, path) in previews {
+                state.discover_previews.insert(id, path);
             }
             Task::none()
         }

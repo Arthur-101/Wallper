@@ -20,8 +20,61 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/Arthur-101/wallper-packs/main/catalog.json";
+const CATALOG_URLS: &[&str] = &[
+    "https://raw.githubusercontent.com/Arthur-101/wallper-packs/main/catalog.json",
+    "https://cdn.jsdelivr.net/gh/Arthur-101/wallper-packs@main/catalog.json",
+];
+
+fn catalog_cache_path() -> PathBuf {
+    preview_cache_dir()
+        .parent()
+        .map(|p| p.join("catalog.json"))
+        .unwrap_or_else(|| PathBuf::from("catalog.json"))
+}
+
+fn parse_catalog(bytes: &[u8]) -> Result<Vec<RemoteWallpaper>, String> {
+    let text = String::from_utf8_lossy(bytes);
+    let cleaned = text.trim_start_matches('\u{feff}');
+    let catalog: PackCatalog =
+        serde_json::from_str(cleaned).map_err(|e| format!("Invalid catalog JSON: {e}"))?;
+    let mut list: Vec<RemoteWallpaper> = catalog
+        .wallpapers
+        .into_iter()
+        .filter(|w| is_safe_id(&w.id))
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(list)
+}
+
+/// Loads any previously cached catalog immediately from disk.
+pub fn load_cached_catalog() -> Option<Vec<RemoteWallpaper>> {
+    let bytes = fs::read(catalog_cache_path()).ok()?;
+    parse_catalog(&bytes).ok().filter(|l| !l.is_empty())
+}
+
+/// Returns already-cached preview files without touching the network.
+pub fn load_cached_previews(items: &[RemoteWallpaper]) -> HashMap<String, PathBuf> {
+    let mut map = HashMap::new();
+    for item in items {
+        let dest = cached_preview_path(item);
+        if dest.is_file() {
+            map.insert(item.id.clone(), dest);
+        }
+    }
+    map
+}
+
+fn jsdelivr_mirror(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://raw.githubusercontent.com/")?;
+    let mut parts = rest.splitn(4, '/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let branch = parts.next()?;
+    let path = parts.next()?;
+    Some(format!(
+        "https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}"
+    ))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PackCatalog {
@@ -103,36 +156,43 @@ fn hidden_cmd(program: &str) -> Command {
     cmd
 }
 
-/// Downloads the remote catalog JSON and returns all listed packs.
+/// Downloads the remote catalog JSON (trying GitHub raw, then jsDelivr CDN),
+/// caches it locally, and returns all listed packs. Falls back to the cached
+/// catalog if offline or DNS times out.
 pub fn fetch_remote_catalog() -> Result<Vec<RemoteWallpaper>, String> {
-    let output = hidden_cmd("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "12",
-            "-H",
-            "User-Agent: Wallper-Discover",
-            CATALOG_URL,
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("Could not run curl: {e}"))?;
-
-    if !output.status.success() {
-        return Err("Could not reach wallper-packs catalog on GitHub.".to_string());
+    for url in CATALOG_URLS {
+        let output = hidden_cmd("curl")
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "5",
+                "--max-time",
+                "10",
+                "-H",
+                "User-Agent: Wallper-Discover",
+                url,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                if let Ok(list) = parse_catalog(&out.stdout) {
+                    let cache = catalog_cache_path();
+                    if let Some(parent) = cache.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let _ = fs::write(&cache, &out.stdout);
+                    return Ok(list);
+                }
+            }
+        }
     }
 
-    let catalog: PackCatalog = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Invalid catalog JSON: {e}"))?;
-
-    let mut list: Vec<RemoteWallpaper> = catalog
-        .wallpapers
-        .into_iter()
-        .filter(|w| is_safe_id(&w.id))
-        .collect();
-    list.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(list)
+    if let Some(cached) = load_cached_catalog() {
+        return Ok(cached);
+    }
+    Err("Could not reach wallper-packs catalog. Check your internet connection or try Refresh.".to_string())
 }
 
 fn cached_preview_path(item: &RemoteWallpaper) -> PathBuf {
@@ -162,28 +222,40 @@ pub fn cache_previews(items: &[RemoteWallpaper]) -> HashMap<String, PathBuf> {
             continue;
         }
         let tmp = dest.with_extension("part");
-        let ok = hidden_cmd("curl")
-            .args([
-                "-fsSL",
-                "--max-time",
-                "12",
-                "-H",
-                "User-Agent: Wallper-Discover",
-                "-o",
-                &tmp.to_string_lossy(),
-                &item.preview_url,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if ok && tmp.is_file() {
-            let _ = fs::rename(&tmp, &dest);
-            if dest.is_file() {
-                map.insert(item.id.clone(), dest);
+        let mut urls = vec![item.preview_url.clone()];
+        if let Some(mirror) = jsdelivr_mirror(&item.preview_url) {
+            urls.push(mirror);
+        }
+        let mut downloaded = false;
+        for url in urls {
+            let ok = hidden_cmd("curl")
+                .args([
+                    "-fsSL",
+                    "--connect-timeout",
+                    "4",
+                    "--max-time",
+                    "8",
+                    "-H",
+                    "User-Agent: Wallper-Discover",
+                    "-o",
+                    &tmp.to_string_lossy(),
+                    &url,
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok && tmp.is_file() {
+                let _ = fs::rename(&tmp, &dest);
+                if dest.is_file() {
+                    map.insert(item.id.clone(), dest.clone());
+                    downloaded = true;
+                    break;
+                }
             }
-        } else {
+        }
+        if !downloaded {
             let _ = fs::remove_file(&tmp);
         }
     }
