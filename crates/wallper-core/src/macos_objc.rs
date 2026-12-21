@@ -205,7 +205,7 @@ unsafe extern "C" {
 
 #[link(name = "System", kind = "dylib")]
 unsafe extern "C" {
-    pub fn mach_task_self() -> c_uint;
+    static mach_task_self_: c_uint;
     pub fn task_info(
         target_task: c_uint,
         flavor: u32,
@@ -215,6 +215,11 @@ unsafe extern "C" {
     pub fn time(t: *mut c_long) -> c_long;
     pub fn localtime_r(timep: *const c_long, result: *mut Tm) -> *mut Tm;
     pub fn flock(fd: c_int, operation: c_int) -> c_int;
+}
+
+#[inline]
+pub unsafe fn mach_task_self() -> c_uint {
+    unsafe { mach_task_self_ }
 }
 
 /// Helper to call `objc_msgSend` with an explicit typed function signature.
