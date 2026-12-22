@@ -222,13 +222,17 @@ impl NativeRenderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wallper-device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
             default_queue: wgpu::QueueDescriptor::default(),
         }))
         .map_err(|err| format!("Failed opening GPU device: {err}"))?;
+
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let width = width.min(max_dim);
+        let height = height.min(max_dim);
 
         crate::log_diag("renderer: configuring Surface");
         let caps = surface.get_capabilities(&adapter);
@@ -505,8 +509,9 @@ impl NativeRenderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let max_dim = self.device.limits().max_texture_dimension_2d.max(1);
+        let w = width.clamp(1, max_dim);
+        let h = height.clamp(1, max_dim);
         if self.config.width == w && self.config.height == h {
             return;
         }

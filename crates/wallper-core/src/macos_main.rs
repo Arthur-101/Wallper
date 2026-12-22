@@ -64,6 +64,18 @@ fn parse_cli() -> CliOptions {
 }
 
 pub fn run() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let log_path = wallper_shared::paths::local_data_dir().join("last_error.log");
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let msg = format!("PANIC: {info}\n");
+        let _ = std::fs::write(&log_path, &msg);
+        log_diag(&msg);
+        default_hook(info);
+    }));
+
     let cli = parse_cli();
 
     let _instance_guard = match acquire_single_instance() {
@@ -300,6 +312,7 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
                 let pointer =
                     input_tracker.sample(desktop_host.metrics.bounds, &window_tracker.windows);
                 if let Err(err) = renderer.render_frame(dt, pointer, &window_tracker.windows) {
+                    log_diag(&format!("render error: {err}"));
                     eprintln!("Render error: {err}");
                 }
 
