@@ -252,6 +252,20 @@ unsafe fn nsstring(text: &str) -> Id {
     unsafe { msg_id_utf8(class("NSString"), sel("stringWithUTF8String:"), c.as_ptr()) }
 }
 
+/// Primary display (`[NSScreen screens][0]`), not the focus-following `mainScreen`.
+unsafe fn primary_screen() -> Id {
+    unsafe {
+        let screens = msg0_id(class("NSScreen"), sel("screens"));
+        if !screens.is_null() {
+            let first = msg0_id(screens, sel("firstObject"));
+            if !first.is_null() {
+                return first;
+            }
+        }
+        msg0_id(class("NSScreen"), sel("mainScreen"))
+    }
+}
+
 fn autoreleasepool<R>(f: impl FnOnce() -> R) -> R {
     let pool = unsafe { objc_autoreleasePoolPush() };
     let out = f();
@@ -444,7 +458,7 @@ pub fn run_web_host() -> Result<(), String> {
         );
         msg0_void(app, sel("finishLaunching"));
 
-        let main_screen = msg0_id(class("NSScreen"), sel("mainScreen"));
+        let main_screen = primary_screen();
         let full_frame = if !main_screen.is_null() {
             msg_rect0(main_screen, sel("frame"))
         } else {
@@ -589,10 +603,30 @@ pub fn run_web_host() -> Result<(), String> {
     start_ws_listener_macos(cli.ws_port, cli.id.clone(), Arc::clone(&queue));
 
     let mut parent_check = Instant::now();
+    let mut display_check = Instant::now();
     let mut is_paused = false;
 
     loop {
         pump_appkit_events();
+
+        // Follow resolution / scaling / primary-display changes.
+        if !cli.windowed && !is_paused && display_check.elapsed() >= Duration::from_secs(2) {
+            display_check = Instant::now();
+            autoreleasepool(|| unsafe {
+                let screen = primary_screen();
+                if !screen.is_null() {
+                    let want = msg_rect0(screen, sel("frame"));
+                    let have = msg_rect0(window, sel("frame"));
+                    if (want.origin.x - have.origin.x).abs() > 0.5
+                        || (want.origin.y - have.origin.y).abs() > 0.5
+                        || (want.size.width - have.size.width).abs() > 0.5
+                        || (want.size.height - have.size.height).abs() > 0.5
+                    {
+                        msg_void_rect_bool(window, sel("setFrame:display:"), want, true);
+                    }
+                }
+            });
+        }
 
         if cli.parent_pid > 0 && parent_check.elapsed() >= Duration::from_secs(1) {
             parent_check = Instant::now();
@@ -639,7 +673,7 @@ pub fn run_web_host() -> Result<(), String> {
                                 msg_void_id(window, sel("orderOut:"), null_mut());
                             }
                         } else if !cli.windowed {
-                            let main_screen = msg0_id(class("NSScreen"), sel("mainScreen"));
+                            let main_screen = primary_screen();
                             if !main_screen.is_null() {
                                 let frame = msg_rect0(main_screen, sel("frame"));
                                 msg_void_rect_bool(window, sel("setFrame:display:"), frame, true);

@@ -74,7 +74,7 @@ pub fn primary_monitor_metrics() -> MonitorMetrics {
         let mut work_area = bounds;
         let mut backing_scale = 1.0f64;
 
-        let main_screen = msg_send_id0(class("NSScreen"), sel("mainScreen"));
+        let main_screen = primary_screen();
         if !main_screen.is_null() {
             let scale = msg_send_f64_0(main_screen, sel("backingScaleFactor"));
             if scale >= 1.0 {
@@ -155,7 +155,7 @@ impl DesktopHostWindow {
     pub fn create() -> Result<Self, String> {
         let metrics = primary_monitor_metrics();
         let (ns_window, ns_view) = autoreleasepool(|| unsafe {
-            let main_screen = msg_send_id0(class("NSScreen"), sel("mainScreen"));
+            let main_screen = primary_screen();
             let frame = if !main_screen.is_null() {
                 msg_send_rect0(main_screen, sel("frame"))
             } else {
@@ -238,7 +238,7 @@ impl DesktopHostWindow {
     pub fn sync_position(&mut self) {
         self.metrics = primary_monitor_metrics();
         autoreleasepool(|| unsafe {
-            let main_screen = msg_send_id0(class("NSScreen"), sel("mainScreen"));
+            let main_screen = primary_screen();
             if main_screen.is_null() {
                 return;
             }

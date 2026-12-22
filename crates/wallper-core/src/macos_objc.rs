@@ -523,6 +523,22 @@ pub unsafe fn cf_dict_get_string(dict: CFDictionaryRef, key: CFStringRef) -> Opt
     Some(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
+/// Returns the primary display's `NSScreen` (`[NSScreen screens][0]`, the one
+/// holding the menu bar and matching `CGMainDisplayID`). Unlike `mainScreen`,
+/// this does not follow keyboard focus across monitors.
+pub unsafe fn primary_screen() -> Id {
+    unsafe {
+        let screens = msg_send_id0(class("NSScreen"), sel("screens"));
+        if !screens.is_null() {
+            let first = msg_send_id0(screens, sel("firstObject"));
+            if !first.is_null() {
+                return first;
+            }
+        }
+        msg_send_id0(class("NSScreen"), sel("mainScreen"))
+    }
+}
+
 pub fn shared_nsapp() -> Id {
     unsafe {
         let app = msg_send_id0(class("NSApplication"), sel("sharedApplication"));

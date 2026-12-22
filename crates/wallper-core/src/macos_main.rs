@@ -6,7 +6,8 @@ use crate::hot_reload::HotReloadWatcher;
 use crate::ipc_server::{IpcServer, SharedSnapshot, forward_cli_to_running_instance};
 use crate::log_diag;
 use crate::macos_host::{
-    DesktopHostWindow, acquire_single_instance, init_nsapp, pump_appkit_events,
+    DesktopHostWindow, acquire_single_instance, init_nsapp, primary_monitor_metrics,
+    pump_appkit_events,
 };
 use crate::macos_tray::TrayController;
 use crate::renderer::NativeRenderer;
@@ -190,6 +191,7 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
     let mut fps_accum_frames = 0u32;
     let mut fps_accum_time = 0.0f32;
     let mut last_hot_reload: Option<(Instant, Vec<PathBuf>)> = None;
+    let mut last_display_check = Instant::now();
     let mut last_web_pointer_at = Instant::now();
     let mut prev_web_uv = [0.5f32, 0.5f32];
     let mut prev_web_down = false;
@@ -210,6 +212,15 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
         }
 
         pump_appkit_events();
+
+        // macOS has no WM_DISPLAYCHANGE equivalent here; poll cheaply for
+        // resolution / Retina scale / primary-display changes.
+        if last_display_check.elapsed() >= Duration::from_secs(2) {
+            last_display_check = Instant::now();
+            if primary_monitor_metrics() != desktop_host.metrics {
+                let _ = cmd_tx.send(CoreCommand::DisplayChanged);
+            }
+        }
 
         if drain_commands(
             &cmd_rx,
