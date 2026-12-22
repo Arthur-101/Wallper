@@ -1,20 +1,30 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod desktop_surface;
+#[cfg(windows)]
 mod process_trim;
+#[cfg(target_os = "macos")]
+mod macos_main;
 
+#[cfg(windows)]
 use desktop_surface::{WebHostWindow, enable_dpi_awareness, to_wide};
+#[cfg(windows)]
 use process_trim::{is_pid_alive, trim_process_tree_working_set};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 use wallper_shared::catalog::PresetsStore;
 use wallper_shared::ipc::WsBroadcast;
 use wallper_shared::manifest::WallpaperManifest;
+#[cfg(windows)]
 use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, TrySuspendCompletedHandler,
@@ -25,6 +35,7 @@ use webview2_com::{
         ICoreWebView2EnvironmentOptions,
     },
 };
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -37,8 +48,11 @@ use windows::{
     core::{HSTRING, Interface, PCWSTR, PWSTR},
 };
 
+#[cfg(windows)]
 const WM_APP_HOST_EVENT: u32 = WM_APP + 10;
+#[cfg(windows)]
 const WM_APP_TRIM_WS: u32 = WM_APP + 11;
+#[cfg(windows)]
 const TIMER_TICK_ID: usize = 1;
 
 struct CliArgs {
@@ -125,6 +139,7 @@ fn load_initial_params_and_camera(dir: &PathBuf) -> (String, bool) {
     ("{}".to_string(), static_camera)
 }
 
+#[cfg(windows)]
 fn udf_dir_path() -> PathBuf {
     wallper_shared::paths::local_data_dir().join("webview2_udf")
 }
@@ -151,6 +166,7 @@ fn send_http_param_update(http_port: u16, id: String, key: String, val: Value) {
     });
 }
 
+#[cfg(windows)]
 fn start_ws_listener(
     ws_port: u16,
     wallpaper_id: String,
@@ -290,6 +306,7 @@ fn map_ws_broadcast(ev: WsBroadcast, wallpaper_id: &str) -> Option<HostAction> {
     }
 }
 
+#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn create_webview2(
     host_hwnd: HWND,
@@ -455,6 +472,7 @@ fn create_webview2(
     }
 }
 
+#[cfg(windows)]
 fn run_web_host() -> Result<(), String> {
     enable_dpi_awareness();
     let cli = parse_args()?;
@@ -615,6 +633,16 @@ fn run_web_host() -> Result<(), String> {
         let _ = controller.Close();
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn run_web_host() -> Result<(), String> {
+    macos_main::run_web_host()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn run_web_host() -> Result<(), String> {
+    Err("wallper-web-host is currently supported on Windows and macOS.".to_string())
 }
 
 fn main() {

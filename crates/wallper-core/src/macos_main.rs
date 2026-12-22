@@ -190,6 +190,11 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
     let mut fps_accum_frames = 0u32;
     let mut fps_accum_time = 0.0f32;
     let mut last_hot_reload: Option<(Instant, Vec<PathBuf>)> = None;
+    let mut last_web_pointer_at = Instant::now();
+    let mut prev_web_uv = [0.5f32, 0.5f32];
+    let mut prev_web_down = false;
+    let mut prev_web_hover = false;
+    let mut prev_web_clicks = 0u32;
     let mut controls = LoopControls {
         target_fps,
         always_active: cli.always_active,
@@ -241,6 +246,7 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
         let pause_state =
             auto_pause.evaluate(window_tracker.primary_occluded, window_tracker.has_open_window);
         let has_live_native = active_id.is_some() && active_type != Some(WallpaperType::Web);
+        let has_live_web = active_id.is_some() && active_type == Some(WallpaperType::Web);
         let force_frame = controls.force_render_frames > 0 && has_live_native;
         let effective_paused = (pause_state.paused && !force_frame) || active_id.is_none();
 
@@ -308,6 +314,45 @@ fn run_daemon(cli: CliOptions) -> Result<(), String> {
                 let remaining = frame_interval.saturating_sub(last_render_at.elapsed());
                 std::thread::sleep(remaining.min(Duration::from_millis(20)));
             }
+        } else if has_live_web && !pause_state.paused {
+            if last_web_pointer_at.elapsed() >= Duration::from_millis(33) {
+                last_web_pointer_at = Instant::now();
+                let pointer =
+                    input_tracker.sample(desktop_host.metrics.bounds, &window_tracker.windows);
+                let moved = (pointer.mouse_uv[0] - prev_web_uv[0]).abs() > 0.0008
+                    || (pointer.mouse_uv[1] - prev_web_uv[1]).abs() > 0.0008;
+                if moved
+                    || pointer.left_down != prev_web_down
+                    || pointer.hovering_desktop != prev_web_hover
+                {
+                    ipc.broadcast(&WsBroadcast::PointerState {
+                        x: pointer.mouse_uv[0],
+                        y: pointer.mouse_uv[1],
+                        down: pointer.left_down,
+                        hovering_desktop: pointer.hovering_desktop,
+                    });
+                    prev_web_uv = pointer.mouse_uv;
+                    prev_web_down = pointer.left_down;
+                    prev_web_hover = pointer.hovering_desktop;
+                }
+                if pointer.click_count != prev_web_clicks {
+                    prev_web_clicks = pointer.click_count;
+                    ipc.broadcast(&WsBroadcast::DesktopClick {
+                        x: pointer.last_click_uv[0],
+                        y: pointer.last_click_uv[1],
+                        button: "left".to_string(),
+                    });
+                }
+            }
+            if last_state_write.elapsed() >= Duration::from_secs(4) {
+                let mut snap = snapshot.write().unwrap();
+                snap.window_count = window_tracker.windows.len();
+                snap.web_host_pid = web_host.pid();
+                drop(snap);
+                ipc.write_discovery_files();
+                last_state_write = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(12));
         } else {
             let mut snap = snapshot.write().unwrap();
             snap.window_count = window_tracker.windows.len();

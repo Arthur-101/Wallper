@@ -23,8 +23,8 @@ jobs:
       - name: Run shared & UI tests
         run: cargo test -p wallper-shared -p wallper-ui
 
-      - name: Build wallper-ui & wallper-core (release, Apple Silicon)
-        run: cargo build --release -p wallper-ui -p wallper-core
+      - name: Build wallper-ui, wallper-core & wallper-web-host (release, Apple Silicon)
+        run: cargo build --release -p wallper-ui -p wallper-core -p wallper-web-host
 
       - name: Build Wallper.app bundle & DMG
         run: |
@@ -35,7 +35,8 @@ jobs:
 
           cp target/release/wallper-ui "$APP/Contents/MacOS/"
           cp target/release/wallper-core "$APP/Contents/MacOS/"
-          chmod +x "$APP/Contents/MacOS/wallper-ui" "$APP/Contents/MacOS/wallper-core"
+          cp target/release/wallper-web-host "$APP/Contents/MacOS/"
+          chmod +x "$APP/Contents/MacOS/wallper-ui" "$APP/Contents/MacOS/wallper-core" "$APP/Contents/MacOS/wallper-web-host"
           cp -R wallpapers "$APP/Contents/Resources/wallpapers"
 
           # Generate .icns icon from assets/wallper.png

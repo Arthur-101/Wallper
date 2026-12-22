@@ -143,10 +143,25 @@
           try {
             window.chrome.webview.postMessage({ type: 'set_param', key, value: val });
           } catch (_) {}
+        } else if (
+          window.webkit &&
+          window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.wallper
+        ) {
+          try {
+            window.webkit.messageHandlers.wallper.postMessage({
+              type: 'set_param',
+              key,
+              value: val,
+            });
+          } catch (_) {}
         }
       },
     }),
   });
+
+  // Entry point for native WKWebView host on macOS.
+  window.__wallperHostReceive = handleHostEvent;
 
   if (window.chrome && window.chrome.webview) {
     window.chrome.webview.addEventListener('message', (event) => {
